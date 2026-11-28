@@ -1181,17 +1181,14 @@ REGISTER_NATIVE_WRAPPER_AS(0x803C2838, OpucDev_SetTableText, "OpucDev_SetTableTe
 // yaw degrees through the game's own debug script commands CharaSetPos 800a41d4 / CharaSetEuler 800a4308 (Squirrel
 // arguments: {value, type}, type 3 = float), as the Dolphin harness's probes place him. E.g. the Fst fishing point
 // 11995: "-62.8,1.55,-33.87,160".
-void TestWarp(const CpuContext& c) {
+// Test helper, OPUC_TEST_GIVE="id[:extra0],...": one of each, silently (showUi 0: no item-get scripts); with
+// :extra0 through an ItemRef, the level of a flagLevel item (3:1 = the Bug-Catcher Net, shown as id 2). Runs with
+// OPUC_TEST_WARP at the first pause close, or without it from the first field UpdateCampPointCheck (the Sunny deck has
+// no pause: Esc opens the camp hub).
+void TestGive(const CpuContext& c) {
     static bool done = false;
-    const char* env = std::getenv("OPUC_TEST_WARP");
-    if (done || !env) return;
+    if (done) return;
     done = true;
-    if (std::getenv("OPUC_TEST_ROD")) {  // test helper: the max-level rod too, as Dev > Fishing gives it
-        GiveMaxRod(c);
-        RT_LOG(RT_TAG_HLE) << "[opuc] test: granted the fishing rod at max level" << std::endl;
-    }
-    // Test helper, OPUC_TEST_GIVE="id[:extra0],...": one of each, silently (showUi 0: no item-get scripts); with
-    // :extra0 through an ItemRef, the level of a flagLevel item (3:1 = the Bug-Catcher Net, shown as id 2).
     if (const char* give = std::getenv("OPUC_TEST_GIVE")) {
         const uint32_t cm = Memory::Read32(kCharaManagerPtr);
         for (const char* p = give; cm && *p;) {
@@ -1214,6 +1211,18 @@ void TestWarp(const CpuContext& c) {
             p = *end == ',' ? end + 1 : end;
         }
     }
+}
+
+void TestWarp(const CpuContext& c) {
+    static bool done = false;
+    const char* env = std::getenv("OPUC_TEST_WARP");
+    if (done || !env) return;
+    done = true;
+    if (std::getenv("OPUC_TEST_ROD")) {  // test helper: the max-level rod too, as Dev > Fishing gives it
+        GiveMaxRod(c);
+        RT_LOG(RT_TAG_HLE) << "[opuc] test: granted the fishing rod at max level" << std::endl;
+    }
+    TestGive(c);
     float v[4] = {0, 0, 0, 0};
     int n = 0;
     for (const char* p = env; *p && n < 4; ++n) {
@@ -1243,6 +1252,8 @@ bool g_sunnyPending = false;
 extern "C" void OpucDev_UpdateCampPointCheck(CpuContext* ctx) {
     const CpuContext c = *ctx;
     GuestFunctions::NextTranslation(0x80042314)(ctx);
+    static const bool giveHere = std::getenv("OPUC_TEST_GIVE") && !std::getenv("OPUC_TEST_WARP");
+    if (giveHere) TestGive(c);
     if (!g_sunnyPending) return;
     const uint32_t cm = Memory::Read32(kCharaManagerPtr), em = Memory::Read32(0x8068A1FCu);
     static int logged = 0;

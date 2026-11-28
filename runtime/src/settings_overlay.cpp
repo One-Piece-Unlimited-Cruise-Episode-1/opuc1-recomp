@@ -899,8 +899,9 @@ void DrawTopBar() {
         if (ImGui::Checkbox("Invert the mouse camera's vertical", &mouseInvert)) {
             RuntimeConfigFile::SetMouseCameraInvertY(mouseInvert);
         }
-        ImGui::TextDisabled("Captured on the field, freed in menus (hold Alt to free it). A pickaxe or net in the hand\n"
-                            "and the fishing rod keep the game's camera: there the mouse swings the tool.");
+        ImGui::TextDisabled("Captured on the field, freed in menus (hold Alt to free it). The fishing rod keeps the\n"
+                            "game's camera. With a pickaxe or net in the hand, a drag with the right button held\n"
+                            "swings the tool; otherwise the mouse turns the camera.");
         ImGui::TextDisabled("Pictures already loaded keep their art until the game loads them again.");
         ImGui::EndMenu();
     }

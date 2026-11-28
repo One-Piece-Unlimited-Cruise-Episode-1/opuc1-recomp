@@ -165,7 +165,10 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
     Adding a native wrapper on a function the translator already dispatches needs `build.ps1 -Stage translate` (the
     runtime otherwise stops with "Stale generated indirect dispatch winner").
   - Test helpers (dev_menu.cpp, at the first pause close with `OPUC_TEST_WARP`): `OPUC_TEST_ROD=1` the max rod,
-    `OPUC_TEST_GIVE="1,3:1"` items silently (`id:extra0` through an ItemRef; 3:1 = the Bug-Catcher Net).
+    `OPUC_TEST_GIVE="1,3:1"` items silently (`id:extra0` through an ItemRef; 3:1 = the Bug-Catcher Net). Without
+    `OPUC_TEST_WARP` the give runs from the first field `UpdateCampPointCheck` instead (the Sunny deck has no pause).
+    On the slot-0 Sunny save the first pickaxe plays a talk scene (Usopp, "So this is where the pickaxe was"): tap E
+    from S3@5 to S3@21, then KEY_1 at S3@25 puts it in the hand (camtool_go.ps1).
     `OPUC_TEST_SUNNY=1` (2026-11-28): after the first pause close, queue event 11990 (board the Sunny, as A at Fst's
     camp point) from the next `CharaManager::UpdateCampPointCheck` 80042314 under its gate (EventManager **u8** +0x40).
     The first boarding plays scene 10070 (talk windows): tap E every 2 s from S3@49 to S3@155; the deck is free by
@@ -194,8 +197,13 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
   past the vertical) for a frame; the zoom engaged on it with no mouse input and froze the camera at distance 2.34, and
   the mouse step clamped such a pitch to 90 deg. The zoom now engages only while the mouse turns the camera (hold) and
   drops on a new camera manager; a pitch past the vertical is rewritten as the same eye (180 deg - p, yaw + 180 deg)
-  before the mouse step. `OPUC_TRACE_CAMERA=1` logs pitch / yaw / distance / zoom twice a second. Off while a pickaxe / net is in the hand
-  or the rod is out (the mouse drives the remote there). `OPUC_MOUSE_CAPTURE=0` never captures (scripted runs keep the
+  before the mouse step. `OPUC_TRACE_CAMERA=1` logs pitch / yaw / distance / zoom twice a second. Off while the rod is out (the mouse
+  drives the remote there). With a pickaxe / net in the hand (fixed 2026-11-28; it used to switch the mouse camera off)
+  the mouse keeps turning the camera; only while RMB / L is held does the drag swing the tool, and then the camera
+  holds still and the ground zoom keeps its distance. Checked by script on the Sunny deck (build/logs/camtool_run.log,
+  camtool_png/, recipe camtool_go.ps1): pickaxe held, MDX alone yaw 0x71C7 -> 0x4298; RMB + MDY swing record 1, RMB +
+  MDX record 3, each accepted by the CanEnter, yaw / pitch / dist unchanged through both; MDY alone zoomed to 1.61 at
+  pitch 0x1526; RMB + MDY then swung with dist 1.61 kept; MDX alone turned again. `OPUC_MOUSE_CAPTURE=0` never captures (scripted runs keep the
   desktop mouse; MDX / MDY still turn the camera). Checked by script in Fst (yaw / pitch move and hold, nothing in
   the pause or with the pickaxe held) and one focused run (captured on the field, released at the pause). Not checked
   by hand: feel and sensitivity, the first-person (Subject) path, lock-on.

@@ -21,8 +21,9 @@
 //             In menus and windows ("ui": any ProjProcess state other than AdventureMain / BattleMain, or an active
 //             AdvMain pause process) Esc and RMB mean B, WASD also send the D-pad and Shift is C, as in the Play app.
 //             Mouse look: on the field the mouse is captured (relative mode) and turns the follow / first-person
-//             camera ([game] mouse_camera; see "Mouse camera" below); menus free it, Alt held frees it, and a
-//             held pickaxe / net or the rod keeps the game's camera. Not ported: the Play app's fishing simulation
+//             camera ([game] mouse_camera; see "Mouse camera" below); menus free it, Alt held frees it, the rod
+//             keeps the game's camera, and with a pickaxe / net in the hand a drag with RMB / L held swings the tool
+//             instead of turning the camera. Not ported: the Play app's fishing simulation
 //             keys and its viewer-only keys. Input is ignored while the runtime overlay blocks input.
 //   gamepad   first SDL gamepad: South=A East=B West=1 North=2 Start=+ Back=- Guide=HOME, D-pad, left stick,
 //             left trigger=Z left shoulder=C, right shoulder=shake
@@ -136,7 +137,7 @@ struct Keyboard {
     uint64_t frame = 0;
     std::atomic<bool> ui{true};
     std::atomic<bool> captured{false};   // relative mouse mode is on (OpucInput_UpdateMouseCapture)
-    std::atomic<bool> mouseTool{false};  // a pickaxe / net in the hand or the rod out: the mouse drives the remote
+    std::atomic<bool> mouseTool{false};  // the rod out, or RMB / L held with a pickaxe / net: the mouse drives the remote
     bool watching = false;
 } kb;
 
@@ -679,8 +680,9 @@ bool ToolFrame(const Sample& s, int n) {
 //   UpdateRotation(r3 solo, r4 &vel, r5 pitch0, f1 dist) is only called with no blend, reset or recenter running;
 //   it masks and clamps the angles only while its rotation rates are non-zero, so the wrapper does both itself
 //   (pitch limit = SoloData row (solo + 0x68) + 0x28, 85°; Subject: SubjectData row (subject + 0x64) + 0x28, 30°).
-// Off in menus (ui), while fishing (the mouse moves the remote) and while a pickaxe / net is in the hand (the mouse
-// drags the swing): there the game's own camera runs untouched. As in the Play tab, a mouse movement holds the
+// Off in menus (ui) and while fishing (the mouse moves the remote): there the game's own camera runs untouched. With a
+// pickaxe / net in the hand the mouse still turns the camera; only while the shake key (RMB / L) is held does its drag
+// swing the tool (ToolFrame) and the camera hold still (the ground zoom keeps the distance it set). As in the Play tab, a mouse movement holds the
 // automatic swing (flag 0x2000) and the slope pitch push (UpdateRotation gets a zero velocity) for 1.5 s.
 // ---------------------------------------------------------------------------------------------------------------
 constexpr uint32_t kBattleCameraPtr = 0x8068A470;
@@ -701,18 +703,23 @@ struct MouseCam {
 // One frame's delta at a time: a delta the camera did not take (blend, recenter, lock-on, a script camera) is
 // dropped, not saved up for later. The first frames after the capture starts are skipped (the switch to relative
 // mode can report the cursor's jump as motion).
-void MouseCameraFrame(const Sample& s, bool remoteOwnsMouse) {
+void MouseCameraFrame(const Sample& s, bool fishing, bool toolDrag) {
     static bool wasCaptured = false;
     static int settle = 0;
     const bool captured = kb.captured.load(std::memory_order_relaxed);
     if (captured && !wasCaptured) settle = 2;
     wasCaptured = captured;
-    const bool on = !s.ui && !remoteOwnsMouse && RuntimeConfigFile::MouseCamera(true) && (captured || s.scriptMouse);
-    kb.mouseTool.store(remoteOwnsMouse, std::memory_order_relaxed);
+    const bool on = !s.ui && !fishing && RuntimeConfigFile::MouseCamera(true) && (captured || s.scriptMouse);
+    kb.mouseTool.store(fishing || toolDrag, std::memory_order_relaxed);
     if (s.scriptMouse) mcam.scriptSeen = true;
-    mcam.zoomOk = !s.ui && !remoteOwnsMouse && RuntimeConfigFile::MouseCamera(true) && (captured || mcam.scriptSeen);
+    mcam.zoomOk = !s.ui && !fishing && RuntimeConfigFile::MouseCamera(true) && (captured || mcam.scriptSeen);
     mcam.dyaw = 0;
     mcam.dpitch = 0;
+    if (on && toolDrag) {   // the drag is the tool's swing: the camera holds still, the held auto swing runs out
+        if (mcam.hold > 0) mcam.hold--;
+        mcam.fracYaw = mcam.fracPitch = 0;
+        return;
+    }
     if (!on) {
         mcam.hold = 0;
         mcam.fracYaw = mcam.fracPitch = 0;
@@ -1019,9 +1026,10 @@ extern "C" int32_t KPADRead_OPUC(uint32_t chan, uint32_t buf, uint32_t length) {
         if (fo.right) hold |= kRight;
     }
 
-    // A held pickaxe / net owns the shake key and the accelerometer (ToolFrame); the vacuum keeps the shake.
+    // A held pickaxe / net owns the shake key and the accelerometer (ToolFrame); the vacuum keeps the shake. The mouse
+    // turns the camera unless the shake key is held: then its drag is the swing.
     const bool toolOn = !fishing && ToolFrame(s, n);
-    MouseCameraFrame(s, fishing || toolOn);
+    MouseCameraFrame(s, fishing, toolOn && s.toolKey);
     const Vec3 ra = RemoteAccel(s.shake && !fishing && !toolOn, s.shakePulse && !fishing && !toolOn, kb.frame);
     const Vec3 na = NunchukAccel(s.nunchukShake, kb.frame);
     float raValue = 0;
