@@ -1,6 +1,6 @@
-// Dev menu (not in the game): a "Dev" entry under the pause top page, ported from the Play tab
-// (programs/apps/play/web/play/pauseext.js, devitems.js): Dev opens a list (Debug, Flags, Items, Fishing; the rows and
-// what A does are in dev_pages.cpp). Debug, Flags (and its categories), Fishing (and the spot table) are shown in
+// Cheats and Debug (not in the game): two entries under the pause top page, first ported from the Play tab
+// (programs/apps/play/web/play/pauseext.js, devitems.js) as one "Dev" entry. Each opens a list (Cheats: General,
+// Fishing, Items; Debug: AI; the rows and what A does are in dev_pages.cpp). General, Fishing and AI are shown in
 // place in the same list; Items opens the Items page.
 //
 // Everything is built from the game's own classes the way the game builds them (nothing is copied from existing
@@ -8,19 +8,20 @@
 // through GuestFunctions::NextTranslation) and edits their arguments or results. Vault: entities/menus.md sections 4c2-4c5.
 //
 // Pause top (AquaDesignerPauseMenu, PauseMenu.aar PauseMenuTop 0xA00200):
-//   CreateMenuData 80159738   after it: a new UBDW button WBC7, built as the layout loader builds WBC0-6 (see
-//                             CreateDevButton), two row pitches below WBC6, decision kind (+0x140) 8, label "Dev".
-//   ALText::SetTableText 803c2838  the button's Normal clip (WBC6's sub-layout) carries TableText "Information":
-//                             print "Dev" instead.
-//   CreateContent 8015910c    kind 8 (unused by the game, IsSlotUnlocked returns true for it): the Dev list.
-//   PushTableRow 80180178     the breadcrumb row 8 would be "Cooking": MenuBreadcrumb::Push "Dev".
-//   OnReactivate 8015a03c     the game indexes buttons[kind] (7 entries); for kind 8 focus the Dev button.
-// Dev list = AquaDesignerTextListMenu built by AquaDesignerSlateList::ConstructStele 801dd354 (SlateList.aar 0xA002D0,
+//   CreateMenuData 80159738   after it: new UBDW buttons WBC7 "Cheats" (decision kind (+0x140) 8, two row pitches
+//                             below WBC6) and WBC8 "Debug" (kind 9, one pitch lower), built as the layout loader
+//                             builds WBC0-6 (see CreateTopButton); Up / Down ring WBC6 - Cheats - Debug - WBC0.
+//   ALText::SetTableText 803c2838  the buttons' Normal clip (WBC6's sub-layout) carries TableText "Information":
+//                             print "Cheats" / "Debug" instead.
+//   CreateContent 8015910c    kinds 8 / 9 (the game's switch handles 0..7): the Cheats / Debug list.
+//   PushTableRow 80180178     the breadcrumb row 8 would be "Cooking": MenuBreadcrumb::Push "Cheats" / "Debug".
+//   OnReactivate 8015a03c     the game indexes buttons[kind] (7 entries); for kinds 8 / 9 focus our button.
+// Cheats / Debug list = AquaDesignerTextListMenu built by AquaDesignerSlateList::ConstructStele 801dd354 (SlateList.aar 0xA002D0,
 //   as Information > Stone Monuments), with its own vtable (rows, detail, decision, reactivate are natives),
 //   CreateListData 801da1f8 told the row count, and a value column (a text node per row, CreateValueNode). A on
 //   "Items" builds the Items page in the list's scene and pushes it, as AquaDesignerPauseInfo::DoDecision 8015ad88
-//   does for its lists; A on Debug / Flags / Fishing swaps the rows in place and MenuShell::Back 8017fc78 (B) goes
-//   back a level (ShowLevel).
+//   does for its lists; A on General / Fishing / AI swaps the rows in place and MenuShell::Back 8017fc78 (B) goes
+//   back a level (ShowLevel). Inside this file both lists are still called "the Dev list".
 // Dev Items page = AquaDesignerMenuItem mode 3 (camp Take Out: ItemMenu.aar BaseMenuItem 0xA002E1, 9 x 5 cells):
 //   CreateItemList 8016f6c0   its bag argument becomes a 45-slot fake ItemBag that shows a window of the valid
 //                             item ids (1-249 with a translated name), 9 per row; rows scroll through the
@@ -157,8 +158,10 @@ constexpr uint32_t kNameEXPL = 0x4C505845;
 constexpr uint32_t kSlateRowOpenClip = 0xA002D4;     // SlateList.aar "CotnentOpen" (sic)
 constexpr uint32_t kSlatePaneOpenClip = 0xA002D8;    // SlateList.aar PanelBaseOpen
 
-constexpr uint32_t kDevKind = 8;
-constexpr uint32_t kWbc7 = 0x37434257;  // node names are packed low byte first: "WBC7"
+// The two pause top buttons: decision kind (+0x140) 8 Cheats on WBC7, 9 Debug on WBC8. CreateContent's switch returns
+// null for both (it handles 0..7) and TopDoDecision passes no TXTM for kind >= 7, so the wrappers below answer them.
+constexpr uint32_t kCheatsKind = 8, kDebugKind = 9;
+constexpr uint32_t kWbc7 = 0x37434257, kWbc8 = 0x38434257;  // node names are packed low byte first: "WBC7", "WBC8"
 constexpr uint32_t kTxtm = 0x4D545854;  // "TXTM"
 constexpr float kRowPitch = 26.0f;
 
@@ -172,12 +175,12 @@ constexpr uint32_t kSeMove = 0x2000156B, kSeAdd = 0x20001566, kSeBack = 0x20000E
 // allocator, kept across pause sessions, ended up inside memory the next session reused (heap corruption on the
 // third pause open, 2026-11-24).
 constexpr uint32_t g_mem = 0x80002000;  // 0x500 bytes
-uint32_t g_topContent = 0;     // the pause top content the Dev button was added to
-uint32_t g_devNode = 0;        // WBC7
-uint32_t g_devTxtmHandle = 0;
+uint32_t g_topContent = 0;     // the pause top content the Cheats / Debug buttons were added to
+struct TopButton { uint32_t node, txtmHandle; };
+TopButton g_topButtons[2] = {};  // [kind - kCheatsKind]: WBC7 Cheats, WBC8 Debug
+uint32_t g_titleKind = 0;      // the kind whose breadcrumb title PushTableRow pushes next
 uint32_t g_devItem = 0;        // the Dev Items AquaDesignerMenuItem
 uint32_t g_devList = 0;
-bool g_titlePending = false;
 bool g_inSelect = false;
 uint32_t g_selectId = 0;
 uint32_t g_top = 0;            // first visible row
@@ -322,44 +325,50 @@ bool DevPageOpen() {
 }
 
 // --- pause top --------------------------------------------------------------------------------------------------
-// The Dev button, built the way the layout loader builds WBC0-6 (ALAssembleHandler::Assemble 8032d420) and the way
-// WindowSelect::Build 801e6224 builds a button in code; nothing is copied from another button. PauseMenuTop's data
-// for a button WBCn: UBDW widget, ParentNodeID = WidgetOwner = WPTP, Assemble = WidgetNormalMotion = 0xA0020A + n
-// (a TopMenuAdvInfo sub-layout: one TXTM), Focus 0xA00206, Decision 0xA00205, Invalid 0xA00209, Open 0xA00207,
-// Close 0xA00208. WBC7 uses WBC6's sub-layout 0xA00210: there is no sub-layout or PauseMenuText row for "Dev", so
-// the label is printed in code and the TableText that clip carries is answered in OpucDev_SetTableText.
-void CreateDevButton(const CpuContext& c, uint32_t content) {
+// The Cheats and Debug buttons, built the way the layout loader builds WBC0-6 (ALAssembleHandler::Assemble 8032d420)
+// and the way WindowSelect::Build 801e6224 builds a button in code; nothing is copied from another button.
+// PauseMenuTop's data for a button WBCn: UBDW widget, ParentNodeID = WidgetOwner = WPTP, Assemble =
+// WidgetNormalMotion = 0xA0020A + n (a TopMenuAdvInfo sub-layout: one TXTM), Focus 0xA00206, Decision 0xA00205,
+// Invalid 0xA00209, Open 0xA00207, Close 0xA00208. WBC7 / WBC8 use WBC6's sub-layout 0xA00210: there is no
+// sub-layout or PauseMenuText row for them, so the label is printed in code and the TableText that clip carries is
+// answered in OpucDev_SetTableText.
+bool OurKind(uint32_t kind) { return kind == kCheatsKind || kind == kDebugKind; }
+const char16_t* KindLabel(uint32_t kind) { return kind == kCheatsKind ? u"Cheats" : u"Debug"; }
+TopButton& ButtonOf(uint32_t kind) { return g_topButtons[kind - kCheatsKind]; }
+
+// One button, `index` rows below WBC6's empty next row (0 Cheats, 1 Debug). Returns the widget.
+uint32_t CreateTopButton(const CpuContext& c, uint32_t content, uint32_t kind, uint32_t index) {
     const uint32_t h0 = Memory::Read32(content + 0x48), h6 = Memory::Read32(content + 0x60);
     const uint32_t layout = Memory::Read32(content + 0x20);
-    if (!h0 || !h6 || !layout) return;
-    const uint32_t first = Memory::Read32(h0), w6 = Memory::Read32(h6);
+    if (!h0 || !h6 || !layout) return 0;
+    const uint32_t w6 = Memory::Read32(h6);
     const uint32_t root = Memory::Read32(Memory::Read32(layout + 8));     // layout root node
     const uint32_t pane = Memory::Read32(Memory::Read32(layout + 0x10));  // WPTP
 
     // ALWidgetButton::CreateImp 803f395c allocates 0x150 and constructs with the current skin id; the pane-layout
     // load builds WBC0-6 with a temporary skin, so this button gets no skin (-1) and WBC6's skin id (+0xCC).
     const uint32_t w = Call(c, kAlloc, {0x150, kAllocWidgetFile, kAllocWidgetFunc, 0x37});
-    if (!w) return;
+    if (!w) return 0;
     Call(c, kWidgetButtonConstruct, {w, 0, 0xFFFFFFFFu, kCreateDrawState});
     Memory::Write32(w + 0xCC, Memory::Read32(w6 + 0xCC));
-    Memory::Write32(w + 0x58, kWbc7);
+    Memory::Write32(w + 0x58, kind == kCheatsKind ? kWbc7 : kWbc8);
     VCall(c, root, 0xC0, {w});                 // container AddChild (FindNode from the root finds it)
     VCall(c, w, 0x10);                         // drop the creation reference, as the loader does
     Call(c, kLookupObjectByFileId, {w, kButtonSubLayout});  // Assemble: TXTM under the button
     VCall(c, w, 0xE0, {pane});                 // ParentNodeID = WPTP
     Call(c, kSetOwner, {w, pane});             // WidgetOwner = WPTP: open / close / focus fan-out
     VCall(c, w, 0xE4, {1});                    // SetEnable
-    // Position: two row pitches below WBC6, one empty row apart, like the camp hub's "Pause Menu" entry
-    // (Play tab pauseext.js). Set through the node's "Position" property, as ALAssembleHandler::Assemble and the
+    // Position: Cheats two row pitches below WBC6, one empty row apart, like the camp hub's "Pause Menu" entry
+    // (Play tab pauseext.js); Debug one pitch below Cheats. Set through the node's "Position" property, as ALAssembleHandler::Assemble and the
     // layout's constant motion set it (node vtbl+0x48 FindProperty, prop vtbl+0x3C SetValue): a direct posture write
     // (+0x10/+0x14, as CreateCellParts does for a plain container) left the drawn position at the pane origin, because
     // a widget's posture keeps its own copies (+0x58 / +0x70) that only the property path fills.
     const uint32_t t6 = Memory::Read32(w6 + 0x54), t = Memory::Read32(w + 0x54);
     if (!t6 || !t) {
         RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: no posture on the new button" << std::endl;
-        return;
+        return 0;
     }
-    const float y = Memory::ReadFloat32(t6 + 0x14) + 2 * kRowPitch;
+    const float y = Memory::ReadFloat32(t6 + 0x14) + (2 + index) * kRowPitch;
     {
         const uint32_t scratch = OpucGuest::ScratchBelow(c, 0x30);  // "Position\0" + cookie + value
         const char kName[] = "Position";
@@ -395,28 +404,40 @@ void CreateDevButton(const CpuContext& c, uint32_t content) {
     if (txtmHandle) {
         Call(c, kApplyDefaultTextStyle, {txtmHandle, Call(c, kGetFontOrDefault, {Memory::Read32(kMenuShellPtr)})});
     }
-    Memory::Write32(w + 0x140, kDevKind);
+    Memory::Write32(w + 0x140, kind);
     const uint32_t handle = HandleOf(c, w);
     Call(c, kBindButtonEvents, {content, handle});
     Call(c, kBindClipById, {w, Call(c, kGetStateMotionId, {w, 0}), 0});
-    VCall(c, w6, 0x1D8, {2, w});       // ALWidget::SetLink: WBC6 Down
-    VCall(c, w, 0x1D8, {1, w6});       // Up
-    VCall(c, w, 0x1D8, {2, first});    // Down
-    VCall(c, first, 0x1D8, {1, w});    // WBC0 Up
-    g_devTxtmHandle = txtmHandle;
-    if (txtmHandle) SetLabel(c, txtm, txtmHandle, u"Dev");
+    if (txtmHandle) SetLabel(c, txtm, txtmHandle, KindLabel(kind));
+    ButtonOf(kind) = {w, txtmHandle};
+    RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: " << (kind == kCheatsKind ? "Cheats" : "Debug") << " button 0x" << std::hex
+                       << w << " label 0x" << txtm << " y " << std::dec << y << std::endl;
+    return w;
+}
+
+// Both buttons, then the Up / Down ring through them: WBC6 - Cheats - Debug - WBC0 (ALWidget::SetLink, vtbl+0x1D8,
+// 1 Up / 2 Down).
+void CreateTopButtons(const CpuContext& c, uint32_t content) {
+    const uint32_t cheats = CreateTopButton(c, content, kCheatsKind, 0);
+    const uint32_t debug = cheats ? CreateTopButton(c, content, kDebugKind, 1) : 0;
+    if (!debug) return;
+    const uint32_t w0 = Memory::Read32(Memory::Read32(content + 0x48));
+    const uint32_t w6 = Memory::Read32(Memory::Read32(content + 0x60));
+    VCall(c, w6, 0x1D8, {2, cheats});
+    VCall(c, cheats, 0x1D8, {1, w6});
+    VCall(c, cheats, 0x1D8, {2, debug});
+    VCall(c, debug, 0x1D8, {1, cheats});
+    VCall(c, debug, 0x1D8, {2, w0});
+    VCall(c, w0, 0x1D8, {1, debug});
     g_topContent = content;
-    g_devNode = w;
-    RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: Dev button 0x" << std::hex << w << " label 0x" << txtm << " y "
-                       << std::dec << y << std::endl;
 }
 
 // --- the Dev list page ----------------------------------------------------------------------------------------------
 // The game's text-list page (AquaDesignerTextListMenu, 0x114) as Information > Stone Monuments builds it
 // (AquaDesignerSlateList::ConstructStele 801dd354: SlateList.aar, layout 0xA002D0, 6 rows, scroll bar, EXPL), with
 // its own vtable: a copy of Stele's (8059f55c) whose decision, reactivate, row and detail slots are natives at
-// code-free guest addresses. The Dev list and its nested lists (Debug, Flags and its categories, Fishing, the spot
-// table) are all such pages; their rows come from dev_pages.cpp (OpucDev::Page).
+// code-free guest addresses. The Cheats and Debug lists are such pages, and their nested lists (General, Fishing, AI)
+// are shown in them; the rows come from dev_pages.cpp (OpucDev::Page).
 
 void PushScene(uint32_t screenHandle, uint32_t sceneHandle, const CpuContext& c) {
     Call(c, kScreenPushCurrent);
@@ -441,6 +462,8 @@ struct ListState {
     uint32_t count = 1;          // rows given to CreateListData (the pager's total)
     uint32_t valu[10] = {};      // the value text node handle of each visible row
     std::vector<std::shared_ptr<OpucDev::Page>> stack;  // the levels above the one shown (B goes back to them)
+    bool faded[10] = {};         // row widget left at the end of its Close clip (alpha 0) and not opened since
+    int returnRow = -1;          // the visible row that pushed the Items page: focused again after the re-open
 };
 std::map<uint32_t, ListState> g_lists;
 
@@ -609,32 +632,34 @@ bool APressed() {
 // --- wrappers -----------------------------------------------------------------------------------------------------
 extern "C" void OpucDev_CreateMenuData(CpuContext* ctx) {
     const uint32_t content = ctx->gpr[3];
-    g_devNode = 0;
-    g_devTxtmHandle = 0;
+    g_topButtons[0] = g_topButtons[1] = {};
     g_topContent = 0;
     GuestFunctions::NextTranslation(kCreateMenuData)(ctx);
-    if (Enabled()) CreateDevButton(*ctx, content);
+    if (Enabled()) CreateTopButtons(*ctx, content);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80159738, OpucDev_CreateMenuData, "OpucDev_CreateMenuData");
 
 // TopDoDecision runs CreateContent inside the top page's scene, as the Info page builds Stone Monuments in its own.
 extern "C" void OpucDev_CreateContent(CpuContext* ctx) {
-    if (ctx->gpr[3] != kDevKind || !g_devNode) {
+    const uint32_t kind = ctx->gpr[3];
+    if (!OurKind(kind) || !g_topContent) {
         GuestFunctions::NextTranslation(kCreateContent)(ctx);
         return;
     }
-    const uint32_t page = CreateListPage(*ctx, OpucDev::DevPage());
-    g_titlePending = page != 0;
-    RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: Dev list 0x" << std::hex << page << std::dec << std::endl;
+    const uint32_t page = CreateListPage(*ctx, kind == kCheatsKind ? OpucDev::CheatsPage() : OpucDev::DebugPage());
+    g_titleKind = page ? kind : 0;
+    RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: " << (kind == kCheatsKind ? "Cheats" : "Debug") << " list 0x" << std::hex
+                       << page << std::dec << std::endl;
     ctx->gpr[3] = page;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8015910C, OpucDev_CreateContent, "OpucDev_CreateContent");
 
 extern "C" void OpucDev_PushTableRow(CpuContext* ctx) {
-    if (g_titlePending && ctx->gpr[3] == 0xA00200 && ctx->gpr[4] == kDevKind) {
-        g_titlePending = false;
+    if (g_titleKind && ctx->gpr[3] == 0xA00200 && ctx->gpr[4] == g_titleKind) {
+        const uint32_t kind = g_titleKind;
+        g_titleKind = 0;
         const CpuContext c = *ctx;
-        Call(c, kBreadcrumbPush, {WriteScratchWide(c, u"Dev"), g_devTxtmHandle, c.gpr[6], c.gpr[7]});
+        Call(c, kBreadcrumbPush, {WriteScratchWide(c, KindLabel(kind)), ButtonOf(kind).txtmHandle, c.gpr[6], c.gpr[7]});
         return;
     }
     GuestFunctions::NextTranslation(kPushTableRow)(ctx);
@@ -773,6 +798,13 @@ static void RefreshListRows(const CpuContext& c, uint32_t self) {
         const OpucDev::Row* r = record < st->rows.size() ? &st->rows[record] : nullptr;
         if (record < st->count) {
             VCall(c, button, 0x1C4, {8});  // RemoveState(Invalid)
+            if (st->faded[i]) {
+                // Invalid through the last re-open, so it missed the open clip: its Normal clip does not undo the
+                // Close fade, and the row bar and label stay hidden. Play the open clip on it now.
+                Call(c, kBindClipById, {button, kSlateRowOpenClip, 0});
+                GiveOpenMotion(c, button, kSlateRowOpenClip);
+                st->faded[i] = false;
+            }
             SetTextHandle(c, nameHandle, r ? std::u16string_view(r->label) : std::u16string_view(u"None"));
             if (nameHandle) VCall(c, Memory::Read32(nameHandle), 0xE4, {1});
             VCall(c, button, 0xE4, {1});   // enabled again after a decision disabled it
@@ -835,11 +867,11 @@ extern "C" void OpucDev_PageShowDetail(CpuContext* ctx) {
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80003FD0, OpucDev_PageShowDetail, "OpucDev_PageShowDetail");
 
-// The Dev list's nested lists (Debug, Flags and its categories, Fishing, the spot table) are shown in place, in the same
+// The Dev list's nested lists (General, Fishing, AI) are shown in place, in the same
 // AquaDesignerTextListMenu: A swaps the rows and pushes the title, B (MenuShell::Back, below) goes back a level. A text
 // list re-opened after a child page with its scroll bar shown never finished its Close on the next B (rows and pane
 // in Close with their looping Normal motion still running, 2026-11-26), and the game itself never re-opens a text list;
-// the Dev list (no scroll bar) is re-opened only after the Items page.
+// the Cheats list (no scroll bar) is re-opened only after the Items page.
 static void SetNodeX(const CpuContext& c, uint32_t node, float x) {
     const uint32_t t = node ? Memory::Read32(node + 0x54) : 0;
     if (!t) return;
@@ -913,6 +945,7 @@ extern "C" void OpucDev_PageDecision(CpuContext* ctx) {
     const uint32_t sub = CreateItemsPage(c);
     PopScene(c);
     if (!sub) return;
+    st->returnRow = static_cast<int>(visibleRow);
     Call(c, kPushContent, {Memory::Read32(kMenuShellPtr), sub});
     Call(c, kBreadcrumbPush, {WriteScratchWide(c, row.label), nameHandle, 0x66, 0});
     PlaySe(c, kSeOpen);
@@ -933,7 +966,20 @@ extern "C" void OpucDev_PageOnReactivate(CpuContext* ctx) {
         return;
     }
     // The re-open that follows (MenuShell::Back: pane AddState Open) runs OnOpen 801dab10: RefreshRows, focus row 0,
-    // detail.
+    // detail. PushContent closed every row widget, the Invalid ones too (ContentClose 0xA002D5 is on 0x28): all of
+    // them are faded out now. CreateListData gave the open clip only to the rows the first level filled; the level
+    // shown now needs it on each of its rows, or a row without it stays blank (with the old Dev list: 2 rows, then
+    // Cheats with Items on row 2). The rows past it stay Invalid through the Open (an open clip on them keeps the
+    // pane's Open from ending, see CreateListData) and are marked faded: RefreshListRows plays the open clip on them
+    // when a later level fills them (Cheats: 3 rows, then General: 4).
+    if (ListState* st = ListOf(self)) {
+        const uint32_t visible = std::min<uint32_t>(Memory::Read32(self + 0x54), 10u);
+        for (uint32_t i = 0; i < visible; ++i) {
+            const uint32_t rowHandle = Memory::Read32(self + 0x58 + 0xC * i);
+            st->faded[i] = i >= st->count;
+            if (i < st->count) GiveOpenMotion(c, rowHandle ? Memory::Read32(rowHandle) : 0, kSlateRowOpenClip);
+        }
+    }
     const uint32_t buttonHandle = Memory::Read32(self + 0x58);
     Memory::Write8(self + 4, Memory::Read8(self + 4) | 0x10);
     if (buttonHandle) Call(c, kSetFocus, {Memory::Read32(buttonHandle), 1});
@@ -941,6 +987,27 @@ extern "C" void OpucDev_PageOnReactivate(CpuContext* ctx) {
     PlaySe(c, kSeBack);
 }
 REGISTER_NATIVE_FUNCTION_AS(0x80003FB0, OpucDev_PageOnReactivate, "OpucDev_PageOnReactivate");
+
+// AquaDesignerTextListMenu::OnOpen(self) 801dab10 (vtbl+0x14, pane Open added): RefreshRows, SetFocus(rows[0]),
+// ShowDetail(0), on the first open and on every re-open after Back. When the Items page closes, the Dev list comes
+// back on the row that opened it (Cheats > Items) instead of row 0, as the pause top does with its buttons.
+extern "C" void OpucDev_ListOnOpen(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3];
+    const CpuContext c = *ctx;
+    GuestFunctions::NextTranslation(0x801DAB10)(ctx);
+    ListState* st = ListOf(self);
+    if (!st || st->returnRow < 0) return;
+    const uint32_t row = static_cast<uint32_t>(st->returnRow);
+    st->returnRow = -1;
+    if (row >= std::min<uint32_t>({Memory::Read32(self + 0x54), 10u, st->count})) return;
+    const uint32_t buttonHandle = Memory::Read32(self + 0x58 + 0xC * row);
+    if (!buttonHandle) return;
+    Memory::Write8(self + 4, Memory::Read8(self + 4) | 0x10);
+    Call(c, kSetFocus, {Memory::Read32(buttonHandle), 1});
+    Memory::Write8(self + 4, Memory::Read8(self + 4) & 0xEF);
+    ShowListDetail(c, self, row);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x801DAB10, OpucDev_ListOnOpen, "OpucDev_ListOnOpen");
 
 // MenuShell::Back(shell) 8017fc78 (B): with a Dev list on top that shows a nested list, go back one level in place.
 extern "C" void OpucDev_ShellBack(CpuContext* ctx) {
@@ -964,11 +1031,12 @@ REGISTER_NATIVE_WRAPPER_AS(0x8017FC78, OpucDev_ShellBack, "OpucDev_ShellBack");
 
 extern "C" void OpucDev_PauseTopOnReactivate(CpuContext* ctx) {
     const uint32_t self = ctx->gpr[3];
-    if (Memory::Read32(self + 0x64) != kDevKind || !g_devNode || self != g_topContent) {
+    const uint32_t kind = Memory::Read32(self + 0x64);
+    if (!OurKind(kind) || !ButtonOf(kind).node || self != g_topContent) {
         GuestFunctions::NextTranslation(kPauseTopOnReactivate)(ctx);
         return;
     }
-    // AquaDesignerPauseTop::OnReactivate with the Dev button in place of buttons[kind].
+    // AquaDesignerPauseTop::OnReactivate with the Cheats / Debug button in place of buttons[kind].
     const CpuContext c = *ctx;
     g_devItem = 0;
     g_pagerLive = false;
@@ -977,7 +1045,7 @@ extern "C" void OpucDev_PauseTopOnReactivate(CpuContext* ctx) {
     Call(c, kBreadcrumbPop);
     if (c.gpr[4] == 0) {
         Memory::Write8(self + 4, Memory::Read8(self + 4) | 0x10);
-        Call(c, kSetFocus, {g_devNode, 1});
+        Call(c, kSetFocus, {ButtonOf(kind).node, 1});
         Memory::Write8(self + 4, Memory::Read8(self + 4) & 0xEF);
         PlaySe(c, kSeBack);
     }
@@ -1038,24 +1106,10 @@ REGISTER_NATIVE_WRAPPER_AS(0x801722D8, OpucDev_SelectGetItem, "OpucDev_SelectGet
 
 // DebugFlag::IsEnabled(name) (retail: always false; vault entities/debug-flags.md). During the Dev decision,
 // "all_item_drop" lets TryBeginDrop accept any item (it would refuse key items with "Can't discard this item.").
-// The names switched on from the Dev Debug page answer true; the game keeps several copies of some names, so the
-// string is compared, not its address.
 extern "C" void OpucDev_DebugFlagIsEnabled(CpuContext* ctx) {
     if (g_inSelect && ctx->gpr[3] == kFlagAllItemDrop) {
         ctx->gpr[3] = 1;
         return;
-    }
-    if (ctx->gpr[3] >= 0x80000000u && ctx->gpr[3] < 0x81800000u) {
-        char name[48];
-        size_t n = 0;
-        for (; n + 1 < sizeof(name); ++n) {
-            name[n] = static_cast<char>(Memory::Read8(ctx->gpr[3] + static_cast<uint32_t>(n)));
-            if (!name[n]) break;
-        }
-        if (n + 1 < sizeof(name) && OpucDev::DebugFlagOn(std::string_view(name, n))) {
-            ctx->gpr[3] = 1;
-            return;
-        }
     }
     GuestFunctions::NextTranslation(kDebugFlagIsEnabled)(ctx);
 }
@@ -1157,21 +1211,23 @@ REGISTER_NATIVE_FUNCTION_AS(0x80003FF0, OpucDev_RowScroll, "OpucDev_RowScroll");
 
 // The button's Normal clip (0xA00210, WBC6's TopMenuAdvInfo sub-layout) carries TableText PauseMenuText row 6
 // ("Information"), which is applied again
-// whenever the button's clips bind (seen on every open). For the Dev button's TXTM, print "Dev" instead.
+// whenever the button's clips bind (seen on every open). For the Cheats / Debug buttons' TXTM, print their label.
 extern "C" void OpucDev_SetTableText(CpuContext* ctx) {
     // Recognised from the node itself, never from a saved pointer: after the pause closes, its nodes are freed and
     // the addresses come back for other layouts' TXTM nodes. The label is a TXTM whose parent (+0x48) is a WBC7 with
-    // decision kind 8 (the camp hub's own WBC7 has another kind).
+    // decision kind 8 or a WBC8 with kind 9 (the camp hub's own WBC0-9 carry kind = their index).
     const uint32_t node = ctx->gpr[3];
     const uint32_t parent = Memory::Read32(node + 0x48);
-    const bool dev = Memory::Read32(node + 0x58) == kTxtm && parent >= 0x80000000u && parent < 0x94000000u &&
-                     Memory::Read32(parent + 0x58) == kWbc7 && Memory::Read32(parent + 0x140) == kDevKind;
-    if (!dev) {
+    const bool parentOk = Memory::Read32(node + 0x58) == kTxtm && parent >= 0x80000000u && parent < 0x94000000u;
+    const uint32_t name = parentOk ? Memory::Read32(parent + 0x58) : 0;
+    const uint32_t kind = parentOk ? Memory::Read32(parent + 0x140) : 0;
+    const bool ours = (name == kWbc7 && kind == kCheatsKind) || (name == kWbc8 && kind == kDebugKind);
+    if (!ours) {
         GuestFunctions::NextTranslation(kSetTableText)(ctx);
         return;
     }
     const CpuContext c = *ctx;
-    SetLabel(c, node, HandleOf(c, node), u"Dev");
+    SetLabel(c, node, HandleOf(c, node), KindLabel(kind));
 }
 REGISTER_NATIVE_WRAPPER_AS(0x803C2838, OpucDev_SetTableText, "OpucDev_SetTableText");
 
@@ -1218,7 +1274,7 @@ void TestWarp(const CpuContext& c) {
     const char* env = std::getenv("OPUC_TEST_WARP");
     if (done || !env) return;
     done = true;
-    if (std::getenv("OPUC_TEST_ROD")) {  // test helper: the max-level rod too, as Dev > Fishing gives it
+    if (std::getenv("OPUC_TEST_ROD")) {  // test helper: the max-level rod too, as the old Dev > Fishing gave it
         GiveMaxRod(c);
         RT_LOG(RT_TAG_HLE) << "[opuc] test: granted the fishing rod at max level" << std::endl;
     }
@@ -1304,11 +1360,3 @@ extern "C" void OpucDev_MarkSeenInMenu(CpuContext* ctx) {
     GuestFunctions::NextTranslation(kMarkSeenInMenu)(ctx);
 }
 REGISTER_NATIVE_WRAPPER_AS(0x800F539C, OpucDev_MarkSeenInMenu, "OpucDev_MarkSeenInMenu");
-
-namespace OpucDev {
-// The Fishing page's "Give fishing rod": the fully upgraded rod, granted when the pause closes like the Items page's.
-void QueueRodGrant() {
-    g_pending.push_back({kRodGrant, 1});
-    RT_LOG(RT_TAG_HLE) << "[opuc] dev menu: fishing rod at max level (when the pause closes)" << std::endl;
-}
-}  // namespace OpucDev

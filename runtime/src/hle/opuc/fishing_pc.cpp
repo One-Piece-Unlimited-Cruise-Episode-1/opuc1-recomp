@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -137,16 +138,6 @@ DevSwitches& Dev() {
     return d;
 }
 
-namespace {
-std::mutex g_graphMutex;
-GraphSnapshot g_graph;
-}  // namespace
-
-GraphSnapshot Graph() {
-    std::lock_guard<std::mutex> lock(g_graphMutex);
-    return g_graph;
-}
-
 bool Frame(const PadIn& in, int n, std::vector<V3>& samples, PadOut& out) {
     g_frame++;
     if (!g.traceInit) {
@@ -160,7 +151,6 @@ bool Frame(const PadIn& in, int n, std::vector<V3>& samples, PadOut& out) {
         RT_LOG(RT_TAG_HLE) << "[opuc] fishing frame " << g_frame << " update " << g_updateFrame << " valid " << s.valid
                            << " state " << s.state << " step " << s.step << " cast " << in.cast << std::endl;
     if (!s.valid) {
-        if (g_graph.active) { std::lock_guard<std::mutex> lock(g_graphMutex); g_graph.active = false; }
         g.prevA = false; g.charge = 0; g.autoRelease = 0; g.waitRelease = false; g.castBar = -1;
         g.lastState = -1;
         return false;
@@ -180,7 +170,7 @@ bool Frame(const PadIn& in, int n, std::vector<V3>& samples, PadOut& out) {
         if (!simple && s.state == 0 && s.step == 3 && phys) { M.Play(ThrowTimeline(kRemoteThrow)); g.autoRelease = ThrowFrames(kRemoteThrow); }
         else if (s.state == 3 || s.state == 4) M.Play(RodJerk());
     }
-    // Auto-hook (the Dev menu's Fishing switch, or OPUC_FISHING_AUTOHOOK): the jerk as soon as a real bite dips the
+    // Auto-hook (OPUC_FISHING_AUTOHOOK): the jerk as soon as a real bite dips the
     // float (CharaFishing +0x84 bBiting, set only for bite kind 2 while the dip is above 0). Once per bite: the game
     // publishes a gesture only after its pending countdown, and jerks back to back keep it pending past 28 samples,
     // where WiiMotion overwrites it with 0 (vault entities/pad-input "Publishing").
@@ -730,47 +720,77 @@ void FlightTrace(const CpuContext& c, uint32_t work) {
     lastState = state;
 }
 
-// Line never breaks (Play tab fish_unbreakable): line HP (+0x40) kept at 5 % of its max (+0x44) or more, so the
-// fight never reaches HP 0 (state 5); in the flight and the fight the line length (+0x50) is raised for the update
-// when the lure is about to pass it, so "distance > line length" (state 2 in the flight, 5 in the fight) never
-// holds. Returns the length to put back (0: untouched).
-float BeforeUpdate(const CpuContext& c, uint32_t work) {
-    if (!Dev().lineNeverBreaks) return 0;
-    const int state = static_cast<int>(Memory::Read32(work + 0x1C));
-    const float hpMax = F32(work + 0x44);
-    if (state == 3 || state == 4) {
-        if (hpMax > 0 && F32(work + 0x40) < 0.05f * hpMax) Memory::WriteFloat32(work + 0x40, 0.05f * hpMax);
-    }
-    if (state != 1 && state != 4) return 0;
-    const float len = F32(work + 0x50), dist = LureDistance(c, work);
-    if (len <= 0 || dist < 0.97f * len) return 0;
-    Memory::WriteFloat32(work + 0x50, dist + 5.f);
-    static int told = 0;
-    if (g.trace && dist > len && (++told % 60) == 1)
-        RT_LOG(RT_TAG_HLE) << "[opuc] fishing: line never breaks, lure " << dist << " m past the " << len << " m line (state " << state << ")" << std::endl;
-    return len;
+// Max Line: the line length (+0x50, rod_prm[line row] +0xC as BeginOrEnd 80035c48 sets it) is held at the longest
+// line in rod_prm.bin (ItemDataManage: rows *(0x805E920C), 0x14 each, count *(0x805E9208)) while the switch is on; the
+// rod's own length is kept and written back when it goes off. BeginOrEnd sets the rod's length again at each begin,
+// so its wrapper forgets the kept value.
+constexpr uint32_t kRodPrmCount = 0x805E9208, kRodPrmRows = 0x805E920C;
+std::map<uint32_t, float> g_ownLine;  // CharaFishing -> the rod's own line length while Max Line holds +0x50
+
+float LongestLine() {
+    const uint32_t n = std::min<uint32_t>(Memory::Read32(kRodPrmCount), 64), rows = Memory::Read32(kRodPrmRows);
+    float best = 0;
+    if (GuestPtr(rows))
+        for (uint32_t i = 0; i < n; ++i) best = std::max(best, F32(rows + i * 0x14 + 0xC));
+    return best;
 }
 
-// The Remote graph: the game's WiiMotion (+0x130): the |acc| ring +0x1228 (60 floats, next index +0x1224), the
-// gesture byte +0x1320; power and quiet as AnalyzeSwing 80025494 counts them (Play tab drawOverlay).
-void SnapshotGraph(uint32_t work) {
-    GraphSnapshot snap;
-    snap.active = true;
-    const uint32_t wm = work + 0x130;
-    const uint32_t idx = Memory::Read32(wm + 0x1224) % 60;
-    for (uint32_t i = 0; i < 60; ++i) snap.ring[i] = F32(wm + 0x1228 + 4 * ((idx + i) % 60));
-    double ema = 0, decay = 1;
-    int count = 0, quiet = 0;
-    for (int k = 59; k >= 0; --k) {
-        const float v = snap.ring[k];
-        if (v <= 1.5f) { if (count) break; decay *= 0.9; quiet++; }
-        else { count++; ema = 0.98 * ema + v; }
+void ApplyMaxLine(uint32_t work) {
+    const auto it = g_ownLine.find(work);
+    const float cur = F32(work + 0x50);
+    if (Dev().maxLine) {
+        const float longest = LongestLine();
+        if (longest <= 0 || cur <= 0) return;
+        if (it == g_ownLine.end() || cur != longest) g_ownLine[work] = cur;
+        if (cur != longest) {
+            Memory::WriteFloat32(work + 0x50, longest);
+            if (g.trace) RT_LOG(RT_TAG_HLE) << "[opuc] fishing: max line " << cur << " -> " << longest << " m" << std::endl;
+        }
+    } else if (it != g_ownLine.end()) {
+        Memory::WriteFloat32(work + 0x50, it->second);
+        if (g.trace) RT_LOG(RT_TAG_HLE) << "[opuc] fishing: max line off, line " << it->second << " m" << std::endl;
+        g_ownLine.erase(it);
     }
-    snap.quiet = quiet;
-    snap.power = quiet < 12 ? ema * decay * 0.25 : 0;
-    snap.gesture = Memory::Read8(wm + 0x1320);
-    std::lock_guard<std::mutex> lock(g_graphMutex);
-    g_graph = snap;
+}
+
+// Infinite Line Strength, in the fight (state 4) and the wait before it (state 3): line HP (+0x40) is put back after
+// the update when the update lowered it, so it never reaches 0 (UpdateRodControl result 3, state 5); and in the fight
+// the line length is raised for the update when the lure is about to pass it, so "distance > line length" (the
+// state 5 test at 800394b0) never holds.
+struct Held {
+    float len = 0;   // the line length to put back (0: untouched)
+    float hp = -1;   // the line HP before the update (-1: untouched)
+};
+
+Held BeforeUpdate(const CpuContext& c, uint32_t work) {
+    ApplyMaxLine(work);
+    Held h;
+    if (!Dev().infiniteLineStrength) return h;
+    const int state = static_cast<int>(Memory::Read32(work + 0x1C));
+    if (state != 3 && state != 4) return h;
+    h.hp = F32(work + 0x40);
+    if (state != 4) return h;
+    const float len = F32(work + 0x50), dist = LureDistance(c, work);
+    if (len <= 0 || dist < 0.97f * len) return h;
+    Memory::WriteFloat32(work + 0x50, dist + 5.f);
+    h.len = len;
+    static int told = 0;
+    if (g.trace && dist > len && (++told % 60) == 1)
+        RT_LOG(RT_TAG_HLE) << "[opuc] fishing: infinite line strength, lure " << dist << " m past the " << len << " m line" << std::endl;
+    return h;
+}
+
+void AfterHeld(uint32_t work, const Held& h) {
+    if (h.len > 0) Memory::WriteFloat32(work + 0x50, h.len);
+    if (h.hp >= 0 && F32(work + 0x40) < h.hp) {
+        if (g.trace) {
+            static int told = 0;
+            if ((++told % 60) == 1)
+                RT_LOG(RT_TAG_HLE) << "[opuc] fishing: infinite line strength, line HP " << F32(work + 0x40) << " -> " << h.hp
+                                   << " (max " << F32(work + 0x44) << ")" << std::endl;
+        }
+        Memory::WriteFloat32(work + 0x40, h.hp);
+    }
 }
 
 }  // namespace
@@ -784,17 +804,16 @@ extern "C" void OpucFishing_Update(CpuContext* ctx) {
     if (work != OpucFishing::g_fishing)
         RT_LOG(RT_TAG_HLE) << "[opuc] fishing: CharaFishing 0x" << std::hex << work << std::dec << std::endl;
     OpucFishing::g_fishing = work;
-    float restoreLen = 0;
+    OpucFishing::Held held;
     try {
-        restoreLen = OpucFishing::BeforeUpdate(c, work);
+        held = OpucFishing::BeforeUpdate(c, work);
     } catch (...) {
     }
     GuestFunctions::NextTranslation(OpucFishing::kCharaFishingUpdate)(ctx);
-    if (restoreLen > 0) Memory::WriteFloat32(work + 0x50, restoreLen);
+    OpucFishing::AfterHeld(work, held);
     try {
         OpucFishing::AfterUpdate(c, work);
         if (OpucFishing::g.trace) OpucFishing::FlightTrace(c, work);
-        if (OpucFishing::Dev().remoteGraph) OpucFishing::SnapshotGraph(work);
     } catch (...) {
     }
     OpucFishing::g_updateFramePrev = OpucFishing::g_updateFrame = OpucFishing::g_frame;
@@ -822,5 +841,6 @@ extern "C" void OpucFishing_BeginOrEnd(CpuContext* ctx) {
     } catch (...) {
     }
     GuestFunctions::NextTranslation(0x80035C48)(ctx);
+    OpucFishing::g_ownLine.erase(c.gpr[3]);  // the rod's own line length is set again (Max Line takes it next update)
 }
 REGISTER_NATIVE_WRAPPER_AS(0x80035C48, OpucFishing_BeginOrEnd, "OpucFishing_BeginOrEnd");

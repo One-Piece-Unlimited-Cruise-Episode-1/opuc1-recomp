@@ -284,15 +284,16 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
     Cast, Hooking and Action pictures; the power bar, markers, band blink, digits, lean track, zone, needle; "Nothing on
     the hook yet", "The float landed on the ground" (a flight back to state 0 without the float state 2); Remote input cast; the Wii pictures with fishing_pc_guide off. Not checked: mouse movement in Remote
     input (scripts cannot move the mouse), the tool pictures 0xA00498 / 0xA0049D / 0xA0049E on screen, the other
-    messages. The Play tab's Dev > Fishing page is the Dev menu's Fishing list (below).
-- Dev menu (2026-11-25, ported from the Play tab, not in the game): `hle/opuc/dev_menu.cpp` adds a "Dev" button
+    messages. The rod is now granted through Cheats > Items (the rods 4/5/6).
+- Dev menu (2026-11-25, ported from the Play tab, not in the game; since 2026-11-29 the Dev button is gone and the
+  pause top has Cheats and Debug instead, see the next entry): `hle/opuc/dev_menu.cpp` adds a "Dev" button
   (WBC7, two row pitches below WBC6) to the pause top page. The button is built from scratch the way the layout loader
   builds WBC0–6 (ALWidgetButton::Construct, Assemble 0xA00210 through LookupObjectByFileId, SetOwner WPTP, the
   PauseMenuTop clip ids through SetStateMotion, position through the "Position" property; a direct posture write
   leaves a widget drawn at the pane origin). Dev opens the Dev list: the game's text-list page
   (AquaDesignerSlateList::ConstructStele, SlateList.aar 0xA002D0) with its own vtable (rows, detail, decision,
-  reactivate are natives at 0x80003FA0–0x80003FD0) and the rows Debug, Flags, Items, Fishing (`hle/opuc/dev_pages.cpp`, see
-  the next entry). Items opens the Items page: the game's
+  reactivate are natives at 0x80003FA0–0x80003FD0) and the rows Cheats and Debug (`hle/opuc/dev_pages.cpp`, see
+  the next entry). Cheats > Items opens the Items page: the game's
   AquaDesignerMenuItem mode 3 grid (BaseMenuItem 0xA002E1, 9 × 5) over a 45-slot fake ItemBag (low memory
   0x80002000) that windows the 215 valid item ids and scrolls by rows (widget +0x108 override, a native at the
   code-free guest address 0x80003FF0). Right of the grid sits the text lists' scroll bar: SlateList.aar's PanelBase
@@ -301,7 +302,7 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
   ScrollUp / ScrollDown, which play the scroll SE). A opens the pause's own count window (TryBeginDrop with the all_item_drop
   debug flag answered, retitled "Add how many?", 1–99, no "Are you sure?"; callback native at 0x80003FE0). Grants
   are queued and run when the pause closes (`OnPauseMenuClosed` → `GrantItemById(cm, id, n, 1, 1)`, the ground
-  pickup: INFORMATION line, item-get scripts, picture book); the Dev grid counts include the queued ones. The rods
+  pickup: INFORMATION line, item-get scripts, picture book); the Items grid counts include the queued ones. The rods
   4/5/6 give the one rod item 6 at rod row 32 / line row 30. All hooks are `REGISTER_NATIVE_WRAPPER_AS` wrappers
   calling the base translation (`GuestFunctions::NextTranslation`); `hle/opuc/guest_call.h` calls guest functions
   with arguments from native code. `[game] dev_menu` (default true, F10 > Game) or `OPUC_DEV_MENU=0` turns it off.
@@ -312,49 +313,67 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
   came back blank until the port gave the filled rows and the pane those open clips. Checked: 4 pause cycles with grants, B from Items
   to the Dev list and from the list to the top, + from the Items page, the "An Idea!" flash after granting Flame
   Powder, the pause Items page showing the grant.
-- Dev menu Debug / Flags / Fishing (2026-11-26, ported from the Play tab's pauseext.js, not in the game;
-  `hle/opuc/dev_pages.cpp` says what each row shows and does, `dev_menu.cpp` draws it). The three lists and their
-  sub-lists (Flags categories, the Fishing spot table) are shown in place in the Dev list: A swaps the rows (pager
-  Reset, rows, focus row 0, detail) and pushes the title; `MenuShell::Back` 8017fc78 is wrapped so B goes back a
+- Pause menu Cheats / Debug (2026-11-29; first ported 2026-11-26 from the Play tab's pauseext.js as Dev > Debug / Flags /
+  Items / Fishing, not in the game; `hle/opuc/dev_pages.cpp` says what each row shows and does, `dev_menu.cpp` draws
+  it). The pause top has two buttons built like the old Dev button: Cheats (WBC7, decision kind 8, two row pitches
+  below WBC6, y 336) and Debug (WBC8, kind 9, y 362), in the Up / Down ring WBC6 - Cheats - Debug - WBC0. The
+  `CreateContent`, `PushTableRow`, `OnReactivate` and `SetTableText` wrappers answer both kinds (the game's
+  CreateContent switch returns null past 7). Each opens its own text list (Cheats: General, Fishing, Items; Debug:
+  AI); B returns the focus to the button it came from (checked 2026-11-29: both lists, AI, General, the Items page
+  and back, Down from Debug to Items, Up from Cheats to Information, B to the field). Nested lists are shown in
+  place: A swaps the rows (pager Reset, rows, focus row 0, detail) and pushes the title; `MenuShell::Back` 8017fc78 is wrapped so B goes back a
   level. Pushing them as their own text-list pages failed: a text list with its scroll bar shown, re-opened after a
   child page, never finished its Close on the next B (rows and pane in Close with the looping Normal motion still
   running; binding the Close clip or setting the loop break bit did not help), and the game never re-opens a text
   list. Each row has a value column: an ALText node made in code as CreateCellParts makes its count text (inside the
   list's screen, draw key one step nearer than NAME, AddChild to the layout root, SetParent under NAME, its own
-  alpha), coloured through the ALTextGC font colour (ON yellow, OFF grey). Rows:
-  - Debug: the game DebugFlag names no_enemy, menu_content_all_open, event_test, showhit, debug_breakrush,
-    debug_breakrush_none, answered by the existing `DebugFlag::IsEnabled` wrapper (by string, the game keeps several
-    copies of some names); Freeze enemies (EnemyManager +0xE held at 1, what EnemyStop(true) writes); Infinite HP /
-    Infinite SP (2026-11-28; before: "Invincible" on SetCurrent and a per-frame SP refill, which let AddMax take the SP
-    max down on every C+A / C+shake): `PlayStatus::ApplyValue` 804d8bb8, the one writer of every HP / SP current and
-    max value, is wrapped (a lower request for the leader's gauge becomes the old value, a clamped result is put back),
-    and `PlayStatus::SetMax` 804d8a84 (the HP gauge's direct max store) refuses a lower HP max. `OPUC_TEST_INFINITE=hp,sp`
-    switches them on at start, `OPUC_TEST_STATUS_HIT=<frames>` applies AddCurrent / SetMax / AddMax once on the field,
+  alpha), coloured through the ALTextGC font colour (ON yellow, OFF grey). The list gets the rows' open clip from
+  `CreateListData` only for the rows the first level fills (with the old Dev list: 2), so `OnReactivate` gives it to
+  the rows of the level shown when the Items page closes (then Cheats: 3; without it the Items row came back blank). The other
+  rows were faded out by the Close as well (ContentClose is on the Invalid close state too) and stay Invalid through
+  the re-open, so `RefreshRows` plays the open clip on such a row when a later level fills it (before: Debug > AI after
+  Items showed rows 3+ with only their ON/OFF value; checked 2026-11-29, all rows, scrolling and B back to the field). B
+  from the Items page comes back on the Items row: an `AquaDesignerTextListMenu::OnOpen` 801dab10 wrapper focuses
+  the row that pushed the page once the original has focused row 0 (checked 2026-11-29: cursor and detail on Items,
+  A opens Items again).
+  Rows:
+  - Cheats > General: Infinite HP / Infinite SP (2026-11-28; before: "Invincible" on SetCurrent and a per-frame SP
+    refill, which let AddMax take the SP max down on every C+A / C+shake): `PlayStatus::ApplyValue` 804d8bb8, the one
+    writer of every HP / SP current and max value, is wrapped (a lower request for the leader's gauge becomes the old
+    value, a clamped result is put back), and `PlayStatus::SetMax` 804d8a84 (the HP gauge's direct max store) refuses
+    a lower HP max. `OPUC_TEST_STATUS_HIT=<frames>` applies AddCurrent / SetMax / AddMax once on the field,
     `OPUC_TRACE_HP=1` logs every lowering. Checked (Sunny deck): dodge 100 -> 60, dash -2 per tick and the test hits
-    refused (HP 170/170, SP 100/100); off, the same left HP 140/85 and SP 10/50. Not checked: an enemy hit, a C+A
-    (not learned on the test save); Wii button art (`[game] pc_button_art` off); State text (an
-    ImGui corner readout: move state, HP, SP, position); Enemy AI view (a sub-list, see the Enemy AI view entry).
-  - Flags: the bank-1 records found by walking the bank (`*(0x805E8B04)`, nodes {next, name, size, data}):
-    EventFlag, EventScriptEndFlag, EventFuncEnableFlag, EventFuncEndFlag (set ids plus the ones seen this session),
-    GameData +4 shortcut bits, the StelePointList flags (& 3), GameData +0xB344 boss bits (table 8050cb70); A flips
-    the bit in place.
-  - Fishing: Assist overlay, Input, PC guide (the `[game]` switches), Auto-hook (`OpucFishing::Dev()`, also
-    `OPUC_FISHING_AUTOHOOK`), Line never breaks (line HP kept at 5 % or more and the line length raised for the update
-    while the lure is near it), Fish always bite (`PickFishSlot` 80036254 wrapped: no fish at this distance becomes a
-    random spot fish, and the next `RandMT::NextU32` 803b4a70, the bite roll, returns 0), Remote graph (ImGui: the
-    game's WiiMotion |acc| ring, power, quiet, gesture), Spot table (the current field's fishp rows, field =
-    FieldManager +0x20), Give fishing rod (the max rod, granted when the pause closes).
-  Checked (2026-11-26, input scripts with screenshots): every list opens, and B steps back to the top and closes the
-  pause; toggles show ON / OFF; menu_content_all_open unlocked every top-page entry on the next pause; Wii button art
-  brought back "C Zoom Map"; Freeze wrote the EnemyStop byte; the State text read 170/170, 100/100 and the new-game
-  position; Invincible refused a fall into the sea (HP 170 -> 153 refused); Infinite SP refilled SP during a dash;
-  Scenes ended 11010 switched off and read back 0; the spot table listed Fst 11995 / 11996 with their fish; the rod
-  grant played the game's first-rod scene; at Fst 11995 always bite gave a nibble then the bite on the next roll and
-  auto-hook landed the fish; a 0.97 bar cast passed the 100 m line (100.4 m) without the snap; the Remote graph drew.
-  Not checked: Freeze with enemies on screen (no enemy group near the test spots); showhit, event_test, no_enemy and
-  the Break Rush flags in play (they only reach the game's own checks).
+    refused (HP 170/170, SP 100/100); off, the same left HP 140/85 and SP 10/50. Not checked: an enemy hit, a C+A (not
+    learned on the test save). Always Breakrush: `CharaBreakRush::Update` 8002f30c is wrapped; for the leader's
+    (CharaManager +0x88, +0x1630) it opens the window as OnSkillHit's completion branch does (msActive = duration,
+    blink steps 4, cooldown CharaBaseData +0xA8, `AquaDesignerBreakRush::StartBreak` 801a16d0) and puts msActive, the
+    blink steps and the cooldown back every tick; `CheckBreakHit` answers 1 for every hit while msActive > 0 (vault
+    `entities/break-rush`). `OPUC_TRACE_BREAKRUSH=1` logs the window every 300 ticks and every leader `CheckBreakHit` 8002f164 with its
+    answer. Checked (Sunny deck): the HUD was built, msActive read 4484 of 4500 at every trace through a minute and the
+    first-rod scene. Fst, warped to (69, 4.8, 30.3) beside the group centred at (75.3, 4.8, 30.3), Z+A for 40 s: 36 `CheckBreakHit` calls on 7
+    targets all answered 1 with msActive 4484, and a marine was launched high (break row 0). Freeze Enemies: EnemyManager +0xE held at 1, what
+    EnemyStop(true) writes. Not checked with enemies on screen.
+  - Cheats > Fishing (`fishing_pc.cpp`, the `CharaFishing::Update` wrapper): Max Line holds the line length (+0x50) at
+    the longest `rod_prm.bin` line (100 m) and writes the rod's own back when switched off; `BeginOrEnd` sets the
+    rod's length again, so its wrapper forgets the kept value. Infinite Line Strength puts line HP (+0x40) back after
+    each update in states 3 and 4, and in the fight raises the line length for the update when the lure is about to
+    pass it. Checked (Fst 11995, a new rod: rod 0 / line 0, 19 m, max HP 1; `OPUC_TEST_INFINITE=maxline,linestrength`):
+    "max line 19 -> 100 m", a 0.53 bar cast landed at 39.3 m without the snap, a bite, auto-hook, the fight held for
+    about 99 s (frames 12540-18487) with line HP put back each frame and no state 5, reeling brought the fish from
+    39 m to 22.5 m; switched off from the menu in the fight, "max line off, line 19 m". A second run with a 90 s reel landed the fish
+    (state 4 -> 7, Smiley Jellyfish 36.7 cm, "New Record!") with line HP put back throughout.
+  - Cheats > Items: the Items page (entry above).
+  - Debug > AI: the Enemy AI view list (entry below).
+  `OPUC_TEST_INFINITE=hp,sp,breakrush,maxline,linestrength` switches those cheats on at start. Removed with this
+  layout: the game DebugFlag rows, Wii button art (`[game] pc_button_art` stays in F10 > Game), State text, Flags,
+  and the Fishing rows Assist overlay / Input / PC guide (still `[game]` switches), Auto-hook (still
+  `OPUC_FISHING_AUTOHOOK`), Line never breaks, Fish always bite, Remote graph, Spot table, Give fishing rod.
+  Checked (2026-11-29, input scripts with screenshots, still with the Dev list): Dev showed Cheats / Debug, every list
+  opened with its rows and ON / OFF values, A switched Infinite HP on, Items opened the Items page and B came back to
+  Cheats with all 3 rows, then B stepped back to the pause top and the field. The pause top buttons were checked
+  again after the move (see the top of this entry).
 - Enemy AI view (2026-11-26, not in the game; `hle/opuc/ai_view.cpp`, names in `ai_view_names.h`, label font in
-  `ai_view_font.h`). Dev > Debug > Enemy AI view opens a sub-list: View (master), Mob rings, Group rings, Boss rings,
+  `ai_view_font.h`). Debug > AI (pause menu) opens a sub-list: View (master), Mob rings, Group rings, Boss rings,
   Target lines, Labels, Through walls, Inspector, Planner, Decision log, Timeline. `OPUC_AI_VIEW=1` switches it on at
   start (`=marks` without the panels), `OPUC_TRACE_AI=1` writes every decision to the log, `OPUC_AI_TOGGLE_TEST=N` flips
   the view every N frames, `OPUC_AI_DUMP_TRANSITIONS=1` dumps the mob transition lists once, `OPUC_AI_TEST_BOSS_HP=P`

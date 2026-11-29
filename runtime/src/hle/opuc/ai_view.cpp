@@ -287,7 +287,7 @@ OpucDev::Row Switch(std::u16string label, std::u16string desc, bool& v) {
 std::vector<OpucDev::Row> Rows(const CpuContext&) {
     Settings& s = g_settings;
     std::vector<OpucDev::Row> rows;
-    rows.push_back(Switch(u"View", u"Not in the game: show what each enemy\u2019s AI looks at and picks.", s.view));
+    rows.push_back(Switch(u"View", u"Show what each enemy\u2019s AI looks at and picks.", s.view));
     rows.push_back(Switch(u"Mob rings", u"Near, attack and sidestep ranges and the 45-degree facing cone at a mob\u2019s feet; "
                           u"a ring fills while the player is inside it.", s.mobRings));
     rows.push_back(Switch(u"Group rings", u"A group\u2019s encount, setup and chase ranges; lit while the player is inside.", s.groupRings));
@@ -307,7 +307,7 @@ std::vector<OpucDev::Row> Rows(const CpuContext&) {
 
 std::shared_ptr<OpucDev::Page> AiPage() {
     auto p = std::make_shared<OpucDev::Page>();
-    p->title = u"Enemy AI view";
+    p->title = u"AI";
     p->help = u"A: switch";
     p->rows = Rows;
     return p;

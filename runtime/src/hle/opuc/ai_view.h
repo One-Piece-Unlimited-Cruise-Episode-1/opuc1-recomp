@@ -1,7 +1,7 @@
 // Enemy AI view (not in the game): shows what each enemy's AI looks at and picks. Field mobs run the EnemyAction
 // state machine (vault entities/enemies.md sec. 16), bosses and CPU crew the UtilAi planner (entities/ai-overview.md).
 // World-space marks (range rings, target lines) are ALPrim3D nodes in the field scene; the panels (inspector,
-// planner, log, timeline) are ImGui windows. Switched from Dev > Debug > Enemy AI view, or OPUC_AI_VIEW=1.
+// planner, log, timeline) are ImGui windows. Switched from the pause menu Debug > AI, or OPUC_AI_VIEW=1.
 #pragma once
 
 #include "dev_pages.h"
@@ -31,7 +31,7 @@ struct Settings {
 Settings& Get();
 bool Trace();  // OPUC_TRACE_AI
 
-// The Dev > Debug > Enemy AI view list.
+// The pause menu Debug > AI list.
 std::shared_ptr<OpucDev::Page> AiPage();
 
 // The ImGui panels, from OpucDev_DrawOverlays.

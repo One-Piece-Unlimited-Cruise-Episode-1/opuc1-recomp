@@ -30,23 +30,12 @@ struct PadOut {
 // fishing; returns out.active.
 bool Frame(const PadIn& in, int n, std::vector<V3>& samples, PadOut& out);
 
-// The Dev menu's Fishing switches (Play tab pauseext.js fishingPage; dev_pages.cpp).
+// The Cheats > Fishing switches (dev_pages.cpp) and the auto-hook test switch.
 struct DevSwitches {
-    bool autoHook = false;         // a real bite is hooked by itself (also OPUC_FISHING_AUTOHOOK)
-    bool lineNeverBreaks = false;  // line HP stays above 5 %, a long cast or run does not snap the line
-    bool alwaysBite = false;       // the bite rolls succeed, any of the spot's fish bites at any distance
-    bool remoteGraph = false;      // the overlay draws the game's WiiMotion swing ring
+    bool autoHook = false;              // a real bite is hooked by itself (OPUC_FISHING_AUTOHOOK)
+    bool maxLine = false;               // every rod's line length is the longest rod_prm line
+    bool infiniteLineStrength = false;  // in the fight line HP never goes down and the line never snaps
 };
 DevSwitches& Dev();
-
-// The game's WiiMotion as the Remote graph shows it (copied on the game thread after each CharaFishing::Update).
-struct GraphSnapshot {
-    bool active = false;
-    float ring[60] = {};  // |acc| per sample, oldest first
-    double power = 0;     // AnalyzeSwing power * 0.25 (0 when quiet >= 12)
-    int quiet = 0;
-    int gesture = 0;      // the published gesture byte (WiiMotion +0x1320)
-};
-GraphSnapshot Graph();
 
 }  // namespace OpucFishing
