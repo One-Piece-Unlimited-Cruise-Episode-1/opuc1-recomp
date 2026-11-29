@@ -123,6 +123,7 @@ The setup payload ships a portable build toolchain so a player's machine can com
 | Component | License | Upstream |
 | --- | --- | --- |
 | LLVM-MinGW (Clang/LLD, mingw-w64 runtime) | Apache-2.0 WITH LLVM-exception; mingw-w64 under ZPL / public domain / MIT-style | <https://github.com/mstorsjo/llvm-mingw> |
+| LLVM / Clang / LLD 22.1.8 (Linux AppImages; built by this project from `llvmorg-22.1.8` with one back end, `.github/workflows/toolchain.yml`) | Apache-2.0 WITH LLVM-exception | <https://github.com/llvm/llvm-project> |
 | CMake | BSD-3-Clause | <https://cmake.org/> |
 | Ninja | Apache-2.0 | <https://github.com/ninja-build/ninja> |
 | .NET runtime (compiled into the Native AOT setup host and translator) | MIT | <https://github.com/dotnet/runtime> |

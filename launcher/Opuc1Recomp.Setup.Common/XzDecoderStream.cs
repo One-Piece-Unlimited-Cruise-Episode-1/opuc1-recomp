@@ -1,11 +1,12 @@
 using System.Buffers.Binary;
 
-namespace Opuc1Recomp.Setup.Windows;
+namespace Opuc1Recomp.Setup.Common;
 
 /// <summary>
 /// A read-only, forward-only decoder for one .xz stream (XZ Utils file format 1.2): blocks whose filter chain
 /// is LZMA2, optionally preceded by the x86 BCJ filter, with a CRC32, CRC64 or no integrity check. That is
-/// every form <c>xz [--x86] --lzma2=...</c> writes, which is how Build-Installer.ps1 packs the payload. Each
+/// every form <c>xz [--x86] --lzma2=...</c> writes, which is how Build-Installer.ps1 packs the Windows payload
+/// and build-appimage.sh the AppImage payload (<see cref="PayloadBundle"/>). Each
 /// block's check and the stream index are verified, so a damaged download fails here instead of extracting
 /// silently wrong files.
 /// </summary>

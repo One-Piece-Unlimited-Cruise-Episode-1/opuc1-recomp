@@ -16,4 +16,8 @@
   <ItemGroup>
     <PackageReference Include="Tomlyn" Version="2.10.1" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Both setup hosts (Windows, Linux/macOS) are named opuc1-recomp-setup; both use the xz decoder. -->
+    <InternalsVisibleTo Include="opuc1-recomp-setup" />
+  </ItemGroup>
 </Project>

@@ -12,20 +12,18 @@
 # --native-prebuilt-dir so local-build.sh never compiles third_party/aurora from source.
 #
 # An AppImage mounts read-only, but local-build.sh writes generated/, native-build/, Assets/, etc.
-# into the workspace it's given. So AppRun (written below) copies the bundled workspace snapshot
-# out to a writable cache directory on first run, and only re-syncs the bundled directories
-# (runtime/, third_party/, projects/, launcher/) on a later run whose bundled version changed -
-# generated/, native-build/ and Assets/ live only in that writable cache and are never touched by
-# the sync, so local-build.sh's own incremental caching survives across runs and across AppImage
-# updates. translator/ isn't part of this snapshot at all: it's published as its own
-# Native AOT binary (usr/bin/translator-cli) below. Neither native-prebuilt/ nor the toolchain
-# are copied into the cache either - both are large and only ever read - but AppRun points
-# $CACHE/toolchain and $CACHE/native-prebuilt symlinks at the current mount on every launch: an
-# AppImage's FUSE mount is at a fresh random /tmp/.mount_XXXXXX every run, and CMake bakes
-# whatever compiler/tool path it's given into each build.ninja rule's command line, so referencing
-# $HERE directly would change that command line - and Ninja reruns any rule whose command line
-# changed - forcing a full rebuild on every launch. The symlink keeps the path string CMake/Ninja
-# see identical across runs while what it resolves to tracks the current mount underneath.
+# into the workspace it's given, and squashfs' 128 KiB zstd blocks compress a toolchain poorly. So
+# everything except the setup binary is packed into one xz stream, payload.tar.xz, and AppRun
+# (written below) unpacks it with the setup's own decoder (unpack-payload, PayloadBundle.cs) into a
+# writable cache directory on the first run of each AppImage version. The read-only trees
+# (toolchain/, native-prebuilt/, tools/ with translator-cli and nodtool) are replaced whole; the
+# workspace sources (runtime/, third_party/, projects/, launcher/) are synced so unchanged files keep
+# their timestamps - generated/, native-build/ and Assets/ live only in that cache and are never
+# touched, so local-build.sh's own incremental caching survives across runs and across AppImage
+# updates. translator/ isn't part of the snapshot at all: it's published as its own Native AOT
+# binary (tools/translator-cli) below. Every tool path CMake and Ninja record points into the cache
+# ($CACHE/toolchain/bin/clang, ...), which stays the same string across runs, so a new FUSE mount
+# point never forces a rebuild.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -96,8 +94,11 @@ done
     { echo "build-appimage.sh: projects/opuc1/recomp.yml is missing" >&2; exit 1; }
 
 appdir="$workspace/launcher/artifacts/appimage-build/AppDir"
-rm -rf "$appdir"
-mkdir -p "$appdir/usr/bin" "$appdir/workspace/launcher" "$appdir/workspace/projects"
+# Everything but the setup binary goes into one xz payload (payload.tar.xz) that AppRun unpacks once
+# per version: xz over the whole tree compresses far better than squashfs' 128 KiB zstd blocks.
+payload_root="$workspace/launcher/artifacts/appimage-build/payload"
+rm -rf "$appdir" "$payload_root"
+mkdir -p "$appdir/usr/bin" "$payload_root/tools" "$payload_root/workspace/launcher" "$payload_root/workspace/projects"
 
 # Native AOT (the csproj sets PublishAot and the size options): one native file, no runtime to
 # bundle. It needs clang and zlib development files here, and runs on this build host's glibc or newer.
@@ -117,8 +118,8 @@ translator_publish_tmp="$workspace/launcher/artifacts/appimage-build/publish-tra
 rm -rf "$translator_publish_tmp"
 dotnet publish "$workspace/translator/src/Translator.Cli" -c Release -r "$dotnet_rid" \
     -o "$translator_publish_tmp"
-cp "$translator_publish_tmp/Translator.Cli" "$appdir/usr/bin/translator-cli"
-chmod +x "$appdir/usr/bin/translator-cli"
+cp "$translator_publish_tmp/Translator.Cli" "$payload_root/tools/translator-cli"
+chmod +x "$payload_root/tools/translator-cli"
 
 # Resolved via the shared Opuc1Recomp.Setup.Common.Cli helper (also used by Build-Installer.ps1 on
 # Windows) rather than a second curl/version-pin copy here, so there is exactly one place that
@@ -126,13 +127,13 @@ chmod +x "$appdir/usr/bin/translator-cli"
 echo "Resolving nodtool..."
 nodtool_path=$(dotnet run --project "$workspace/launcher/Opuc1Recomp.Setup.Common.Cli" -c Release -- \
     --workspace "$workspace" | tail -n1)
-cp "$nodtool_path" "$appdir/usr/bin/nodtool"
-chmod +x "$appdir/usr/bin/nodtool"
+cp "$nodtool_path" "$payload_root/tools/nodtool"
+chmod +x "$payload_root/tools/nodtool"
 
 echo "Preparing the portable clang/lld/cmake/ninja toolchain ($appimagetool_arch)..."
 bash "$script_dir/prepare-portable-tools.sh" --arch "$appimagetool_arch"
-mkdir -p "$appdir/usr/toolchain"
-cp -a "$workspace/launcher/artifacts/portable-tools/toolchain-$appimagetool_arch"/. "$appdir/usr/toolchain/"
+mkdir -p "$payload_root/toolchain"
+cp -a "$workspace/launcher/artifacts/portable-tools/toolchain-$appimagetool_arch"/. "$payload_root/toolchain/"
 
 # Precompiled aurora + third-party package (see Prepare-NativePrebuilt.sh) so a user's own
 # local-build.sh never has to compile aurora itself, nor on x86_64 the game-independent runtime.
@@ -168,38 +169,38 @@ else
     echo "Native prebuilt package is missing or stale; harvesting a fresh one (compiles aurora once, can take a while)..."
     bash "$script_dir/Prepare-NativePrebuilt.sh" --arch "$appimagetool_arch"
 fi
-mkdir -p "$appdir/native-prebuilt"
-cp -a "$native_prebuilt_dir/." "$appdir/native-prebuilt/"
+mkdir -p "$payload_root/native-prebuilt"
+cp -a "$native_prebuilt_dir/." "$payload_root/native-prebuilt/"
 
 echo "Staging the bundled workspace snapshot..."
-cp -r "$workspace/runtime" "$appdir/workspace/runtime"
-cp -r "$workspace/third_party" "$appdir/workspace/third_party"
+cp -r "$workspace/runtime" "$payload_root/workspace/runtime"
+cp -r "$workspace/third_party" "$payload_root/workspace/third_party"
 # Only the supported release's project (projects/opuc1); the reference symbol maps are developer-only.
-cp -r "$workspace/projects/opuc1" "$appdir/workspace/projects/opuc1"
+cp -r "$workspace/projects/opuc1" "$payload_root/workspace/projects/opuc1"
 # Ship source bytes, never submodule checkout pointers or embedded Git databases.
-find "$appdir/workspace" -name .git -prune -exec rm -rf {} +
+find "$payload_root/workspace" -name .git -prune -exec rm -rf {} +
 # Dependency checkouts a developer's aurora tree may have accumulated, and runtime/build, are
 # build output, not release inputs. The vendored extern/ sources aurora ships stay.
-rm -rf "$appdir/workspace/runtime/build" "$appdir/workspace/third_party/aurora/build"
+rm -rf "$payload_root/workspace/runtime/build" "$payload_root/workspace/third_party/aurora/build"
 cp "$workspace/launcher/local-build.sh" "$workspace/launcher/build-cache.sh" \
-    "$workspace/launcher/Directory.Build.props" "$appdir/workspace/launcher/"
+    "$workspace/launcher/Directory.Build.props" "$payload_root/workspace/launcher/"
 
 # The translation identity (build-cache.sh) covers the runtime's native registrations through this
 # index, so it is extracted from exactly the bundled runtime sources.
 echo "Extracting the runtime native index..."
-"$appdir/usr/bin/translator-cli" emit-native-index \
-    --native-source-dir "$appdir/workspace/runtime/src" \
-    --out "$appdir/workspace/runtime/native-index.json"
-[[ -f "$appdir/workspace/runtime/native-index.json" ]] || { echo "build-appimage.sh: the native index was not written" >&2; exit 1; }
+"$payload_root/tools/translator-cli" emit-native-index \
+    --native-source-dir "$payload_root/workspace/runtime/src" \
+    --out "$payload_root/workspace/runtime/native-index.json"
+[[ -f "$payload_root/workspace/runtime/native-index.json" ]] || { echo "build-appimage.sh: the native index was not written" >&2; exit 1; }
 
 # A bundled runtime that fingerprints differently from the shipped archive would make every
 # installation silently compile the runtime from source.
 if [[ "$appimagetool_arch" == x86_64 ]]; then
     staged_runtime_fingerprint=$("$workspace/launcher/artifacts/portable-tools/toolchain-$appimagetool_arch/bin/cmake" \
-        -DMKW_RUNTIME_DIR="$appdir/workspace/runtime" -P "$appdir/workspace/runtime/cmake/RuntimeFingerprint.cmake" |
+        -DMKW_RUNTIME_DIR="$payload_root/workspace/runtime" -P "$payload_root/workspace/runtime/cmake/RuntimeFingerprint.cmake" |
         sed -n 's/^runtime_fingerprint=//p')
     packaged_runtime_fingerprint=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("RuntimeSourceFingerprint", ""))' \
-        "$appdir/native-prebuilt/provenance.json")
+        "$payload_root/native-prebuilt/provenance.json")
     if [[ -z "$staged_runtime_fingerprint" || "$staged_runtime_fingerprint" != "$packaged_runtime_fingerprint" ]]; then
         echo "build-appimage.sh: the bundled runtime ($staged_runtime_fingerprint) does not match the precompiled runtime archive ($packaged_runtime_fingerprint)" >&2
         exit 1
@@ -215,36 +216,69 @@ if git -C "$workspace" rev-parse HEAD >/dev/null 2>&1; then
     if [[ -n "$(git -C "$workspace" status --porcelain 2>/dev/null)" ]]; then
         version="$version-dirty-$(date -u +%s)"
     fi
-    echo "$version" > "$appdir/workspace/.bundle-version"
+    echo "$version" > "$payload_root/workspace/.bundle-version"
 else
-    date -u +%s > "$appdir/workspace/.bundle-version"
+    date -u +%s > "$payload_root/workspace/.bundle-version"
 fi
+
+# The payload: one pax tar (sorted, numeric owner 0, recorded modification times) as one xz stream.
+# A single block (-T1) lets LZMA2 match across the whole tree, which is why it beats squashfs; the x86
+# BCJ filter is added on x86_64 only (XzDecoderStream decodes x86 BCJ, and this runner's xz has no
+# arm64 filter). The setup binary is the one thing left outside it, since it does the unpacking.
+echo "Packing the payload (xz, can take several minutes)..."
+xz_filters=(--lzma2=preset=9e,dict=256MiB)
+[[ "$appimagetool_arch" == x86_64 ]] && xz_filters=(--x86 "${xz_filters[@]}")
+tar --sort=name --format=pax --owner=0 --group=0 --numeric-owner \
+    --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime \
+    -C "$payload_root" -cf - . |
+    xz "${xz_filters[@]}" --check=crc64 -T1 -c > "$appdir/payload.tar.xz"
+cp "$payload_root/workspace/.bundle-version" "$appdir/bundle-version"
+# The AppImage's own setup must read back exactly what was packed before it is released.
+verify_dir=$(mktemp -d "$workspace/launcher/artifacts/appimage-build/verify.XXXXXX")
+"$appdir/usr/bin/opuc1-recomp-setup" unpack-payload --payload "$appdir/payload.tar.xz" --into "$verify_dir/tree"
+diff -r --no-dereference "$payload_root" "$verify_dir/tree" ||
+    { echo "build-appimage.sh: the unpacked payload differs from the staged tree" >&2; exit 1; }
+rm -rf "$verify_dir"
+echo "Payload: $(du -b "$appdir/payload.tar.xz" | cut -f1) bytes from $(du -sb "$payload_root" | cut -f1) bytes"
 
 echo "Writing AppRun..."
 cat > "$appdir/AppRun" <<'APPRUN'
 #!/bin/bash
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
+SETUP="$HERE/usr/bin/opuc1-recomp-setup"
+# --version and --help answer from the setup binary alone, without unpacking anything.
+for argument in "$@"; do
+    case "$argument" in --version|--help|-h) exec "$SETUP" "$@" ;; esac
+done
 # The runtime's own per-user directory (kApplicationDirectoryName); the setup keeps its state there.
-CACHE="${XDG_DATA_HOME:-$HOME/.local/share}/One Piece Unlimited Recompilation Episode 1/workspace"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/One Piece Unlimited Recompilation Episode 1"
+CACHE="$DATA/workspace"
 mkdir -p "$CACHE"
-if [ ! -f "$CACHE/.bundle-version" ] || \
-   [ "$(cat "$HERE/workspace/.bundle-version")" != "$(cat "$CACHE/.bundle-version")" ]; then
-    # Unchanged files keep their timestamps so the incremental build survives the update.
-    source "$HERE/workspace/launcher/build-cache.sh"
-    opuc_sync_tree "$HERE/workspace" "$CACHE" runtime third_party projects launcher >&2
-    cp "$HERE/workspace/.bundle-version" "$CACHE/.bundle-version"
+# The payload (toolchain, precompiled package, translator, nodtool, workspace sources) is unpacked once
+# per AppImage version. Not safe against two first runs racing; run one setup operation at a time.
+if [ ! -f "$CACHE/.bundle-version" ] || [ "$(cat "$HERE/bundle-version")" != "$(cat "$CACHE/.bundle-version")" ] ||
+   [ ! -x "$CACHE/toolchain/bin/clang" ] || [ ! -x "$CACHE/tools/translator-cli" ] || [ ! -d "$CACHE/native-prebuilt" ]; then
+    staging=$(mktemp -d "$DATA/.unpack.XXXXXX")
+    trap 'rm -rf "$staging"' EXIT
+    echo "Unpacking the setup files (once per version)..." >&2
+    "$SETUP" unpack-payload --payload "$HERE/payload.tar.xz" --into "$staging" >&2
+    # Read-only trees are replaced whole; an older AppImage left symlinks to its mount here. CMake and
+    # Ninja keep seeing the same $CACHE/toolchain path strings, so the incremental build survives.
+    for dir in toolchain native-prebuilt tools; do
+        rm -rf "${CACHE:?}/$dir"
+        mv "$staging/$dir" "$CACHE/$dir"
+    done
+    # Source inputs are synced: unchanged files keep their timestamps.
+    source "$staging/workspace/launcher/build-cache.sh"
+    opuc_sync_tree "$staging/workspace" "$CACHE" runtime third_party projects launcher >&2
+    cp "$staging/workspace/.bundle-version" "$CACHE/.bundle-version"
+    rm -rf "$staging"
+    trap - EXIT
 fi
-# toolchain/ and native-prebuilt/ are NOT copied into the cache (large, read-only):
-# $CACHE/toolchain and $CACHE/native-prebuilt are symlinks re-pointed at the current mount on
-# every launch, so the tool path strings CMake/Ninja record stay identical across runs.
-[ -L "$CACHE/toolchain" ] || rm -rf "$CACHE/toolchain"
-[ -L "$CACHE/native-prebuilt" ] || rm -rf "$CACHE/native-prebuilt"
-ln -sfn "$HERE/usr/toolchain" "$CACHE/toolchain"
-ln -sfn "$HERE/native-prebuilt" "$CACHE/native-prebuilt"
-exec "$HERE/usr/bin/opuc1-recomp-setup" --workspace "$CACHE" \
-    --translator-bin "$HERE/usr/bin/translator-cli" \
-    --disc-tool-bin "$HERE/usr/bin/nodtool" \
+exec "$SETUP" --workspace "$CACHE" \
+    --translator-bin "$CACHE/tools/translator-cli" \
+    --disc-tool-bin "$CACHE/tools/nodtool" \
     --cc "$CACHE/toolchain/bin/clang" \
     --cxx "$CACHE/toolchain/bin/clang++" \
     --fuse-ld lld \
@@ -315,10 +349,8 @@ echo "Packaging..."
 # appimagetool detects the target architecture from the first ELF executable it finds in the
 # AppDir; AppRun here is a shell script, not ELF, so ARCH must be set explicitly.
 output_name="opuc1-recomp-setup-$appimagetool_arch.AppImage"
-# appimagetool's zstd default leaves mksquashfs at its default level (15) with 128 KiB blocks; the
-# highest level (22) only makes packing slower, not unpacking, so the read path keeps its speed.
-# Block size and codec stay appimagetool's: larger blocks slow AppImage start-up, and the embedded
-# type2 runtime is built for zstd.
+# The squashfs now holds the setup binary, AppRun and the already-compressed payload. zstd stays the
+# codec (the embedded type2 runtime is built for it); level 22 only makes packing slower.
 ARCH="$appimagetool_arch" "$appimagetool" --comp zstd \
     --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
     "$appdir" "$output_dir/$output_name"

@@ -84,7 +84,30 @@ release gate. It is packed by the host itself (`--pack-payload`) as xz-compresse
 files stored once, which needs `xz.exe` on the build machine (Git for Windows ships one; or pass `-XzPath`). The setup
 decodes xz on its own (`XzDecoderStream.cs`), so players need nothing installed, and the build ends by unpacking the
 finished exe and comparing it with the staged payload byte for byte (`--verify-payload`). Linux: `bash launcher/build-appimage.sh` (also needs `clang` and `zlib1g-dev` for Native AOT).
-macOS: `launcher/macos/build-setup-pkg.command` (see the script header for the inputs).
+The AppImage holds only the setup binary and `payload.tar.xz` (toolchain, precompiled package, translator, nodtool,
+workspace sources as one xz stream); AppRun unpacks it once per version with `opuc1-recomp-setup unpack-payload`
+into `~/.local/share/One Piece Unlimited Recompilation Episode 1/workspace`.
+macOS: `launcher/macos/build-setup-pkg.command` (see the script header for the inputs). The setup is packed once as
+an xz tar: the `.run` is `setup-run-header.sh` followed by it, and the `.pkg`'s app carries it as
+`Resources/bundle.tar.xz`, which `app-launch.command` unpacks on first start into the same
+`~/Library/Application Support/.../Setup/<version>` folder the `.run` uses.
+
+### The slim LLVM (Linux)
+
+The setups compile the game with clang on the player's machine, and the compiler is most of their size. The
+AppImages bundle this project's own LLVM 22.1.8 (`llvmorg-22.1.8`, the commit llvm-mingw 20260616 is built from):
+`build-slim-llvm.sh` builds it with only the host architecture's back end, clang, lld and llvm-ar/ranlib as one
+multicall binary (`bin/llvm`, the tool names are symlinks), ThinLTO and PGO (`train-slim-llvm-profile.sh` trains
+an instrumented build on `Prepare-NativePrebuilt.sh`, no game code). The official release it replaced carried
+every back end and linked clang, lld and llvm-ar statically each on its own.
+`.github/workflows/toolchain.yml` builds both archives and publishes them as a `toolchain-*` prerelease of this
+repository when such a tag is pushed; `prepare-portable-tools.sh` pins each by URL and SHA-256, and
+`OPUC_SLIM_LLVM_ARCHIVE=<file>` tries a local build instead.
+
+Windows keeps llvm-mingw's own compiler. An x86-only build of the same commit in llvm-mingw's layout, ThinLTO plus a
+PGO profile trained on `Test-Recompilation.ps1`, compiled the translated game byte-identically and as fast, but
+its `libLLVM-22.dll` + `libclang-cpp.dll` were 30.0 MiB compressed against llvm-mingw's 28.5 MiB (without PGO:
+29.0 MiB and a fifth slower), so it would have made the setup larger (measured 2026-11-29).
 
 `opuc1-recomp-setup.exe --self-test` runs the host's self-tests (no game data needed).
 `Test-PinnedFacts.ps1` checks the facts the scripts and the C# host both carry (game id, entry point, dependency
@@ -102,6 +125,7 @@ list, build step ids).
 | `local-build.sh`, `local-build-macos.command` | the same for Linux and macOS |
 | `Build-Installer.ps1`, `PayloadPruning.ps1`, `build-appimage.sh`, `macos/` | release packaging (`PayloadPruning.ps1`: what the Windows payload leaves out) |
 | `Prepare-*.ps1`, `Prepare-NativePrebuilt.sh`, `prepare-portable-tools.sh` | pinned toolchain, dependencies, precompiled package |
+| `build-slim-llvm.sh`, `train-slim-llvm-profile.sh`, `fetch-llvm-source.sh` | the single-architecture LLVM the AppImages bundle (`toolchain.yml`) |
 | `Test-*.ps1`, `Test-*.sh` | release audits |
 
 ## Credits

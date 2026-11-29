@@ -4,13 +4,15 @@
 # translated game (mirrors why Windows bundles llvm-mingw + CMake + Ninja via
 # Prepare-PortableTools.ps1 - this is that script's Linux counterpart, for the same reason).
 #
-# clang/lld/llvm-ar: pruned from the official llvm.org GitHub release tarball (NOT llvm-mingw -
-# that project targets Windows/mingw, never native Linux) down to just what's needed to compile
-# and link: clang, lld, llvm-ar, and the clang resource dir (builtin headers + compiler-rt's
-# builtins). The host's libstdc++ is used, as before; libc++ and the sanitizer runtimes are not
-# bundled. The raw release is ~1.9 GiB per arch (every LLVM backend, mlir, flang, lldb,
-# docs, tests); pruned it is ~500 MiB uncompressed / ~100 MiB compressed, verified against a real
-# build of this project.
+# clang/lld/llvm-ar: this project's own slim LLVM build (build-slim-llvm.sh, published by
+# .github/workflows/toolchain.yml as a release asset of this repository and pinned below by
+# SHA-256): llvmorg-22.1.8 with only the host architecture's back end, clang, lld and llvm-ar as one
+# multicall binary (bin/llvm, the tool names are symlinks to it), plus clang's builtin headers. It
+# replaced the official LLVM release, which carries every back end and links clang, lld and llvm-ar
+# statically each on its own (~100 MiB compressed per arch after pruning). The host's libstdc++ is
+# used, as before; libc++ and the sanitizer runtimes are not bundled.
+# OPUC_SLIM_LLVM_ARCHIVE=<file> uses a locally built archive instead of the pinned download (for
+# trying a new build before it is published; the pinned hash is not checked then).
 #
 # cmake: pruned from the official Kitware GitHub release tarball down to bin/cmake (not
 # ccmake/cmake-gui/cpack/ctest, which local-build.sh never invokes) plus the Modules/Templates
@@ -26,6 +28,8 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workspace=$(cd "$script_dir/.." && pwd)
 
 llvm_version=22.1.8
+# The release of this repository that carries the slim LLVM archives (toolchain.yml).
+slim_llvm_release=toolchain-llvm-22.1.8-r1
 cmake_version=4.3.3
 ninja_version=1.13.2
 destination="$script_dir/artifacts/portable-tools"
@@ -64,14 +68,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$arch" in
-    x86_64) llvm_release_arch=X64; target_triple=x86_64-unknown-linux-gnu
-            llvm_release_sha256=fccecb1906e7ddf5ec040aec5b646b650e2daaafa4423b41341c4717db5bdec0
+    x86_64) slim_llvm_asset=slim-llvm-$llvm_version-linux-x86_64.tar.xz
+            slim_llvm_sha256=
             cmake_release_arch=x86_64
             cmake_sha256=927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802
             ninja_asset=ninja-linux.zip
             ninja_sha256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6 ;;
-    aarch64) llvm_release_arch=ARM64; target_triple=aarch64-unknown-linux-gnu
-            llvm_release_sha256=d431eff9f064c86ee7c4c94af570a8f74fcccd1f74c6f0da3af32ce34a1e1b05
+    aarch64) slim_llvm_asset=slim-llvm-$llvm_version-linux-aarch64.tar.xz
+            slim_llvm_sha256=
             cmake_release_arch=aarch64
             cmake_sha256=9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4
             ninja_asset=ninja-linux-aarch64.zip
@@ -105,7 +109,7 @@ download_verified() {
 }
 
 if [[ -x "$toolchain_dir/bin/clang" && -x "$toolchain_dir/bin/ninja" && -x "$toolchain_dir/bin/cmake" &&
-      "$(cat "$toolchain_dir/.prune-version" 2>/dev/null)" == 3 ]]; then
+      "$(cat "$toolchain_dir/.prune-version" 2>/dev/null)" == 4 ]]; then
     echo "prepare-portable-tools.sh: reusing existing toolchain at $toolchain_dir"
     exit 0
 fi
@@ -114,62 +118,33 @@ work="$destination/.building-toolchain-$arch"
 rm -rf "$work"
 mkdir -p "$work/bin"
 
-# --- clang/lld/llvm-ar, pruned from the official LLVM release ---
-# built from PR https://github.com/llvm/llvm-project/pull/222821 on official LLVM Github Actions Runner
-# only switch to an official stable LLVM release again once:
-# - this PR has merged https://github.com/llvm/llvm-project/pull/221365 and been backported to LLVM stable branch
-# - the translator bug it works around (upstream translator issue 208) has a translator-side workaround, or the LLVM fix has been backported to the LLVM stable branch
-llvm_archive_name="LLVM-PR222821-5ae1c7c43a11b4cdc5ce4dd483c28357bab7dae2-Linux-$llvm_release_arch.tar.xz"
-llvm_archive="$downloads/$llvm_archive_name"
-download_verified "$llvm_archive" \
-    "https://github.com/theofficialgman/llvm-project/releases/download/llvmorg-22.1.8-patched/$llvm_archive_name" \
-    "$llvm_release_sha256"
-
-extract_root="$script_dir/artifacts/.extract-clang-$arch"
-rm -rf "$extract_root"
-mkdir -p "$extract_root"
-echo "prepare-portable-tools.sh: extracting $llvm_archive_name (this is the full ~1.9 GiB release; only a fraction is kept)..."
-tar -xf "$llvm_archive" -C "$extract_root"
-src="$extract_root/${llvm_archive_name%.tar.xz}"
-[[ -d "$src" ]] || { echo "prepare-portable-tools.sh: unexpected archive layout, expected $src" >&2; exit 1; }
-
-echo "prepare-portable-tools.sh: pruning to the minimal compile+link toolchain..."
-
-# clang: the real driver executable plus the clang/clang++ symlinks CMake/local-build.sh invoke.
-# Stripped: debug symbols are dead weight for a bundled compiler nobody will debug.
-cp -a "$src/bin/clang-22" "$work/bin/"
-strip "$work/bin/clang-22"
-ln -s clang-22 "$work/bin/clang"
-ln -s clang "$work/bin/clang++"
-
-# lld: linked via -fuse-ld=lld, which clang resolves by looking for ld.lld next to itself first -
-# see local-build.sh's --fuse-ld option.
-cp -a "$src/bin/lld" "$work/bin/"
-strip "$work/bin/lld"
-ln -s lld "$work/bin/ld.lld"
-
-# llvm-ar/llvm-ranlib: CMake's archiver for the many static libraries this project builds
-# (aurora, SDL3, Dawn's dependency closure, the translated game shards).
-cp -a "$src/bin/llvm-ar" "$work/bin/"
-strip "$work/bin/llvm-ar"
-ln -s llvm-ar "$work/bin/llvm-ranlib"
-
-# Clang's resource directory, which `clang -print-resource-dir` must find at lib/clang/<ver>/: the
-# builtin headers (stddef.h, immintrin.h, ...) and, of compiler-rt, only the builtins archive and
-# the crtbegin/crtend objects a -rtlib=compiler-rt link would use. Nothing here is sanitized,
-# fuzzed, profiled or XRay-instrumented, so those runtimes and their share/ ignorelists stay out.
-# local-build.sh links against the host's libstdc++/libgcc (the release clang's defaults); the
-# release's libc++/libc++abi/libunwind are not bundled because nothing passes -stdlib=libc++.
-resource_dirs=("$src"/lib/clang/*/)
-[[ ${#resource_dirs[@]} -eq 1 && -d "${resource_dirs[0]}" ]] ||
-    { echo "prepare-portable-tools.sh: expected one clang resource directory in $src/lib/clang" >&2; exit 1; }
-resource_version=$(basename "${resource_dirs[0]}")
-mkdir -p "$work/lib/clang/$resource_version/lib/$target_triple"
-cp -a "$src/lib/clang/$resource_version/include" "$work/lib/clang/$resource_version/"
+# --- clang/lld/llvm-ar: the slim LLVM (build-slim-llvm.sh) ---
+if [[ -n "${OPUC_SLIM_LLVM_ARCHIVE:-}" ]]; then
+    llvm_archive=$OPUC_SLIM_LLVM_ARCHIVE
+    [[ -f "$llvm_archive" ]] || { echo "prepare-portable-tools.sh: OPUC_SLIM_LLVM_ARCHIVE=$llvm_archive does not exist" >&2; exit 1; }
+    echo "prepare-portable-tools.sh: using the local slim LLVM $llvm_archive (not the pinned download)"
+else
+    [[ -n "$slim_llvm_sha256" ]] || {
+        echo "prepare-portable-tools.sh: no slim LLVM is pinned for $arch yet; run .github/workflows/toolchain.yml and pin its SHA-256, or set OPUC_SLIM_LLVM_ARCHIVE" >&2
+        exit 1
+    }
+    llvm_archive="$downloads/$slim_llvm_asset"
+    download_verified "$llvm_archive" \
+        "https://github.com/One-Piece-Unlimited-Cruise-Episode-1/opuc1-recomp/releases/download/$slim_llvm_release/$slim_llvm_asset" \
+        "$slim_llvm_sha256"
+fi
+echo "prepare-portable-tools.sh: unpacking $(basename "$llvm_archive")..."
+tar -xJf "$llvm_archive" -C "$work"
+for tool in llvm clang-22 clang clang++ ld.lld lld llvm-ar llvm-ranlib; do
+    [[ -x "$work/bin/$tool" ]] || { echo "prepare-portable-tools.sh: the slim LLVM has no bin/$tool" >&2; exit 1; }
+done
 # Builtin headers for targets and languages local-build.sh never compiles for: other CPU families'
 # intrinsics, GPU/offload, CUDA/HIP, OpenCL, and the sanitizer/XRay/profile interfaces whose runtimes
 # are not bundled. The host architecture's own headers stay (arm_* on aarch64, the x86 ones on x86_64).
-builtin_headers="$work/lib/clang/$resource_version/include"
+resource_dirs=("$work"/lib/clang/*/)
+[[ ${#resource_dirs[@]} -eq 1 && -d "${resource_dirs[0]}include" ]] ||
+    { echo "prepare-portable-tools.sh: expected one clang resource directory in the slim LLVM" >&2; exit 1; }
+builtin_headers="${resource_dirs[0]}include"
 rm -rf "$builtin_headers"/{sanitizer,xray,fuzzer,profile,orc,ppc_wrappers,cuda_wrappers,openmp_wrappers,llvm_libc_wrappers,llvm_offload_wrappers,zos_wrappers}
 rm -f "$builtin_headers"/{riscv,hexagon,hvx_hexagon,sifive,andes,velintrin,lasx,lsx,larch,wasm,nvptx,amdgpu,s390,htm,opencl-c}*.h \
     "$builtin_headers"/__clang_cuda_*.h "$builtin_headers"/__clang_hip_*.h \
@@ -177,15 +152,10 @@ rm -f "$builtin_headers"/{riscv,hexagon,hvx_hexagon,sifive,andes,velintrin,lasx,
 if [[ $arch == x86_64 ]]; then
     rm -f "$builtin_headers"/arm*.h
 fi
-for runtime in libclang_rt.builtins.a clang_rt.crtbegin.o clang_rt.crtend.o; do
-    runtime_path="$src/lib/clang/$resource_version/lib/$target_triple/$runtime"
-    if [[ -f "$runtime_path" ]]; then cp -a "$runtime_path" "$work/lib/clang/$resource_version/lib/$target_triple/"; fi
-done
 
-# Marks a toolchain directory staged with this pruning, so an older, fuller one is rebuilt.
-echo 3 > "$work/.prune-version"
-
-rm -rf "$extract_root"
+# Marks a toolchain directory staged from the slim LLVM, so an older one (pruned official release,
+# prune version 3) is rebuilt.
+echo 4 > "$work/.prune-version"
 
 # --- cmake, pruned from the official Kitware release ---
 
@@ -224,7 +194,7 @@ chmod +x "$work/bin/ninja"
 cat > "$work/LICENSE.txt" <<EOF
 Portable build tools bundled by the One Piece: Unlimited Recompilation Episode 1 setup
 
-clang/lld/llvm-ar $llvm_version (pruned from the official LLVM release for Linux/$llvm_release_arch)
+clang/lld/llvm-ar $llvm_version (slim build of llvmorg-$llvm_version for Linux/$arch, see SLIM-LLVM.txt)
   https://github.com/llvm/llvm-project/releases/tag/llvmorg-$llvm_version
   Apache License v2.0 with LLVM Exceptions:
   https://github.com/llvm/llvm-project/blob/llvmorg-$llvm_version/LICENSE.TXT

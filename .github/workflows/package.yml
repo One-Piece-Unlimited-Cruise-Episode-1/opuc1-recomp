@@ -162,9 +162,30 @@ jobs:
         run: |
           set -euo pipefail
           expected=$(sed -nE 's/.*<Version>([^<]+)<\/Version>.*/\1/p' launcher/Directory.Build.props | head -n 1)
-          actual=$(launcher/dist/opuc1-recomp-setup-${{ matrix.arch }}.AppImage --version)
+          appimage=launcher/dist/opuc1-recomp-setup-${{ matrix.arch }}.AppImage
+          ls -l "$appimage"
+          actual=$("$appimage" --version)
           echo "AppImage version: $actual (expected $expected)"
           test "$actual" = "$expected"
+          # Any other start unpacks the payload once into the per-user cache; the bundled compiler
+          # must then run from there, through its symlinks, and compile and link a C++ program.
+          export XDG_DATA_HOME="$RUNNER_TEMP/appimage-data"
+          "$appimage" check-products
+          cache="$XDG_DATA_HOME/One Piece Unlimited Recompilation Episode 1/workspace"
+          ls -la "$cache" "$cache/toolchain/bin" "$cache/tools"
+          for tool in toolchain/bin/clang toolchain/bin/clang++ toolchain/bin/ld.lld toolchain/bin/llvm-ar \
+              toolchain/bin/cmake toolchain/bin/ninja tools/translator-cli tools/nodtool; do
+            test -x "$cache/$tool" || { echo "::error::$tool missing or not executable after unpacking"; exit 1; }
+          done
+          test -f "$cache/native-prebuilt/provenance.json"
+          test -f "$cache/projects/opuc1/recomp.yml"
+          printf '#include <vector>\n#include <cstdio>\nint main() { std::vector<int> v{1, 2}; std::printf("%%d\\n", v[1]); }\n' > "$RUNNER_TEMP/t.cpp"
+          "$cache/toolchain/bin/clang++" -std=c++20 -O2 -fuse-ld=lld "$RUNNER_TEMP/t.cpp" -o "$RUNNER_TEMP/t"
+          test "$("$RUNNER_TEMP/t")" = 2
+          # A second start finds the same version unpacked and must not unpack again.
+          stamp=$(stat -c %Y "$cache/toolchain")
+          "$appimage" check-products
+          test "$(stat -c %Y "$cache/toolchain")" = "$stamp"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -355,14 +376,21 @@ jobs:
         shell: bash
         run: |
           pkgutil --check-signature launcher/dist/opuc1-recomp-setup.pkg || true
-          if pkgutil --payload-files launcher/dist/opuc1-recomp-setup.pkg | \
-            grep -E '/(Assets|GameAssets|DATA|generated|native-build)(/|$)|/(main\.dol|opuc1-recomp)$|/Resources/workspace/.*\.(dol|rel|iso|gcm|gcz|ciso|wbfs|wia|rvz|nkit|wad|aar|thp|tpl|brsar|brstm|dsy)$'; then
+          ls -l launcher/dist/opuc1-recomp-setup.pkg launcher/dist/opuc1-recomp-setup-macos.run
+          expected=$(sed -nE 's/.*<Version>([^<]+)<\/Version>.*/\1/p' launcher/Directory.Build.props | head -n 1)
+          expanded="$RUNNER_TEMP/opuc1-recomp-setup-expanded"
+          pkgutil --expand-full launcher/dist/opuc1-recomp-setup.pkg "$expanded"
+          app_resources="$expanded/Payload/Applications/One Piece Unlimited Recompilation Episode 1 Setup.app/Contents/Resources"
+          # The app carries the setup as one xz bundle; check what is inside it, not only the pkg's file list.
+          if { pkgutil --payload-files launcher/dist/opuc1-recomp-setup.pkg; /usr/bin/tar -tJf "$app_resources/bundle.tar.xz"; } | \
+            grep -E '/(Assets|GameAssets|DATA|generated|native-build)(/|$)|/(main\.dol|opuc1-recomp)$|/workspace/.*\.(dol|rel|iso|gcm|gcz|ciso|wbfs|wia|rvz|nkit|wad|aar|thp|tpl|brsar|brstm|dsy)$'; then
             echo "::error::opuc1-recomp-setup.pkg contains a forbidden payload"
             exit 1
           fi
-          expanded="$RUNNER_TEMP/opuc1-recomp-setup-expanded"
-          pkgutil --expand-full launcher/dist/opuc1-recomp-setup.pkg "$expanded"
-          resources="$expanded/Payload/Applications/One Piece Unlimited Recompilation Episode 1 Setup.app/Contents/Resources"
+          test "$(cat "$app_resources/bundle-version")" = "$expected"
+          # The app's entry point unpacks the bundle once into Application Support, then runs setup.command.
+          HOME="$RUNNER_TEMP/pkg-home" bash "$app_resources/app-launch.command" --help
+          resources="$RUNNER_TEMP/pkg-home/Library/Application Support/One Piece Unlimited Recompilation Episode 1/Setup/$expected"
           for arch in arm64 x86_64; do
             for tool in nodtool Translator.Cli ninja; do
               lipo "$resources/tools/$arch/$tool" -verify_arch "$arch"
@@ -375,7 +403,6 @@ jobs:
           # with each architecture's setup CLI.
           run=launcher/dist/opuc1-recomp-setup-macos.run
           version=$("$run" --version)
-          expected=$(sed -nE 's/.*<Version>([^<]+)<\/Version>.*/\1/p' launcher/Directory.Build.props | head -n 1)
           echo ".run version: $version (expected $expected)"
           test "$version" = "$expected"
           for arch in arm64 x86_64; do

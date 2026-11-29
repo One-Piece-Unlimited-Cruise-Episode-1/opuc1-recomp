@@ -362,11 +362,11 @@ configure_args=(-S "$workspace/runtime" -B "$build" -G Ninja
 if [[ -n "$icon_dir" ]]; then
     configure_args+=(-DOPUC_ICON_DIR="$icon_dir")
 fi
-# CMAKE_AR/RANLIB/LINKER/ASM_COMPILER do not inherit the stability of a symlinked --cc (AppRun
-# points it at a link it re-targets every launch): clang's driver resolves its own real path when
-# it locates sibling tools, so CMake's auto-detection would record the ephemeral mount path and
-# every run's differing command line would make Ninja rebuild everything. Deriving them from
-# $cc_bin and passing them explicitly keeps them pinned to the same stable value.
+# CMAKE_AR/RANLIB/LINKER/ASM_COMPILER do not inherit the stability of a symlinked --cc (the AppImage's
+# clang is a symlink to its multicall bin/llvm; older AppImages pointed it at their ephemeral mount):
+# clang's driver resolves its own real path when it locates sibling tools, so CMake's auto-detection
+# could record a different path than --cc, and a differing command line makes Ninja rebuild
+# everything. Deriving them from $cc_bin and passing them explicitly keeps them pinned to one value.
 if [[ "$cc_bin" == */* ]]; then
     toolchain_bin=$(dirname "$cc_bin")
     [[ -x "$toolchain_bin/llvm-ar" ]] && configure_args+=(-DCMAKE_AR="$toolchain_bin/llvm-ar" -DCMAKE_ASM_COMPILER_AR="$toolchain_bin/llvm-ar" -DCMAKE_C_COMPILER_AR="$toolchain_bin/llvm-ar" -DCMAKE_CXX_COMPILER_AR="$toolchain_bin/llvm-ar")

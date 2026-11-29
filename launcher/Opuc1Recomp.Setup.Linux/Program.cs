@@ -61,6 +61,11 @@ internal static class Program
                     SysconfSeed.EnsureSeeded(flags.GetValueOrDefault("install-dir"), NonEmpty(flags, "sysconf"),
                         Console.WriteLine);
                     break;
+                case "unpack-payload":
+                    PayloadBundle.Extract(
+                        NonEmpty(flags, "payload") ?? throw new ArgumentException("unpack-payload requires --payload FILE."),
+                        NonEmpty(flags, "into") ?? throw new ArgumentException("unpack-payload requires --into DIR."));
+                    break;
                 default:
                     Console.Error.WriteLine($"Unknown command: {command}");
                     PrintUsage();
@@ -400,6 +405,8 @@ internal static class Program
           check-products   Report whether the installed game is current
           seed-sysconf [--sysconf FILE]          Copy a Wii SYSCONF into the runtime's NAND if it has none
           make-icon --data-root DIR --out DIR    Write the product icon from an extracted disc's DATA root
+          unpack-payload --payload FILE --into DIR
+                           Unpack a setup payload (.tar.xz) into a new or empty directory (used by the AppImage)
           --version
         """);
     }

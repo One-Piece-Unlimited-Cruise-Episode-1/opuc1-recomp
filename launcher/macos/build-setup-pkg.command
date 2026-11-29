@@ -110,8 +110,10 @@ workspace=$(cd "$workspace" && pwd); output=$(cd "$(dirname "$output")" && pwd)/
 stage=$(mktemp -d "${TMPDIR:-/tmp}/opuc1-recomp-pkg.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 app="$stage/root/Applications/One Piece Unlimited Recompilation Episode 1 Setup.app"
-resources="$app/Contents/Resources"
-mkdir -p "$app/Contents/MacOS" "$resources/tools"
+app_resources="$app/Contents/Resources"
+# The bundle: everything the setup runs, packed into app_resources/bundle.tar.xz further down.
+resources="$stage/bundle"
+mkdir -p "$app/Contents/MacOS" "$app_resources" "$resources/tools"
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -132,7 +134,7 @@ resources="$(cd "$(dirname "$0")/../Resources" && pwd)"
 # Finder launches an app with no terminal attached. The setup work deliberately
 # writes human-readable build progress to stdout, so run its .command entry
 # point in Terminal instead of discarding that output behind an inert app icon.
-exec /usr/bin/osascript - "$resources/setup.command" "$@" <<'APPLESCRIPT'
+exec /usr/bin/osascript - "$resources/app-launch.command" "$@" <<'APPLESCRIPT'
 on run argv
     set commandLine to quoted form of (item 1 of argv)
     if (count of argv) > 1 then
@@ -198,20 +200,28 @@ done
 copy_clean "$cmake_root" "$resources/tools/cmake"
 copy_clean "$workspace/LICENSE" "$resources/LICENSE"
 copy_clean "$workspace/THIRD-PARTY-NOTICES.md" "$resources/THIRD-PARTY-NOTICES.md"
+# The command-line entry point the .run starts (opuc1-recomp-setup.command); the app starts
+# setup.command. Both live in the one bundle, so the .run and the pkg share an unpacked copy.
+copy_clean "$script_dir/opuc1-recomp-setup.command" "$resources/opuc1-recomp-setup"
+chmod +x "$resources/opuc1-recomp-setup"
+# The bundle is packed once, as an xz-compressed tar at level 9: macOS's own /usr/bin/tar (libarchive +
+# liblzma) writes it here and reads it back on the user's machine, which needs nothing beyond the OS.
+# pkgbuild's own payload compression is much weaker, so the pkg carries this file instead of the tree
+# and the app unpacks it on first start (app-launch.command), as the .run does.
+bundle_archive="$stage/bundle.tar.xz"
+COPYFILE_DISABLE=1 /usr/bin/tar -cJ --options xz:compression-level=9 -f "$bundle_archive" -C "$resources" .
+copy_clean "$bundle_archive" "$app_resources/bundle.tar.xz"
+printf '%s\n' "$version" > "$app_resources/bundle-version"
+copy_clean "$script_dir/app-launch.command" "$app_resources/app-launch.command"; chmod +x "$app_resources/app-launch.command"
+copy_clean "$workspace/LICENSE" "$app_resources/LICENSE"
+copy_clean "$workspace/THIRD-PARTY-NOTICES.md" "$app_resources/THIRD-PARTY-NOTICES.md"
 codesign --force --deep --sign - "$app"
 if [[ -n "$run_output" ]]; then
-    # The same signed Resources plus the opuc1-recomp-setup entry point, behind setup-run-header.sh,
-    # so the command-line setup can be downloaded and run without installing the pkg.
+    # The same bundle behind setup-run-header.sh, so the command-line setup can be downloaded and run
+    # without installing the pkg.
     run_output=$(cd "$(dirname "$run_output")" && pwd)/$(basename "$run_output")
-    run_extra="$stage/run-extra"
-    mkdir -p "$run_extra"
-    copy_clean "$script_dir/opuc1-recomp-setup.command" "$run_extra/opuc1-recomp-setup"
-    chmod +x "$run_extra/opuc1-recomp-setup"
     sed "s/@VERSION@/$version/" "$script_dir/setup-run-header.sh" > "$stage/setup.run"
-    # xz at level 9: macOS's own /usr/bin/tar (libarchive + liblzma) writes it here and reads it back in
-    # setup-run-header.sh, so the user's machine needs nothing beyond the OS.
-    COPYFILE_DISABLE=1 /usr/bin/tar -cJ --options xz:compression-level=9 -f - \
-        -C "$resources" . -C "$run_extra" . >> "$stage/setup.run"
+    cat "$bundle_archive" >> "$stage/setup.run"
     chmod +x "$stage/setup.run"
     ditto "$stage/setup.run" "$run_output"
     printf 'Created self-extracting setup: %s\n' "$run_output"
