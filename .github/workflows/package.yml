@@ -10,6 +10,8 @@ on:
   push:
     tags:
       - '*'
+      # Slim LLVM releases (toolchain.yml) carry no installers.
+      - '!toolchain-*'
   workflow_dispatch:
     inputs:
       version:
