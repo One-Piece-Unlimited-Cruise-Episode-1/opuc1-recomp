@@ -5,9 +5,12 @@ name: Slim LLVM toolchain
 # tag is pushed. launcher/prepare-portable-tools.sh pins each archive by URL and SHA-256, so a new
 # toolchain release only takes effect once those pins are updated.
 #
-# PGO-optimized like the release it replaces: linux-train builds an IR-instrumented compiler and compiles
-# aurora, its dependencies and the runtime with it (no game code), and linux builds with the merged
-# profile and ThinLTO. Split in two so each job stays under the 6-hour limit.
+# PGO-optimized like the release it replaces: linux-train builds an IR-instrumented compiler on x86_64
+# and compiles aurora, its dependencies and the runtime with it (no game code), and linux builds both
+# architectures with that merged profile and ThinLTO. Split in two so each job stays under the 6-hour limit.
+# aarch64 reuses the x86_64 profile: training an instrumented aarch64 compiler hung inside an SDL3
+# compiler check (run 46304745407, 2026-11-29), and the frontend and optimizer code that takes most of
+# the compile time is the same on both; the AArch64 back end simply gets no profile.
 #
 # Windows keeps llvm-mingw's own compiler: an x86-only build of the same commit with ThinLTO and a PGO
 # profile trained on the runtime compiled the game identically and as fast, but its libLLVM-22.dll and
@@ -23,16 +26,8 @@ permissions:
 
 jobs:
   linux-train:
-    name: Linux profile (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-22.04
-            arch: x86_64
-          - runner: ubuntu-22.04-arm
-            arch: aarch64
-    runs-on: ${{ matrix.runner }}
+    name: Linux profile (x86_64)
+    runs-on: ubuntu-22.04
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7
@@ -56,20 +51,22 @@ jobs:
 
       - name: Build the instrumented compiler
         run: |
-          bash launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch ${{ matrix.arch }} \
+          bash launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch x86_64 \
             --instrumented --profile-dir "$RUNNER_TEMP/profiles" --build-dir "$RUNNER_TEMP/build" \
             --output "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz"
 
+      # About 10 minutes normally; a hang fails here instead of using up the job's 6 hours.
       - name: Train
+        timeout-minutes: 60
         run: |
           bash launcher/train-slim-llvm-profile.sh --archive "$RUNNER_TEMP/slim-llvm-instrumented.tar.xz" \
-            --profile-dir "$RUNNER_TEMP/profiles" --arch ${{ matrix.arch }} --profdata llvm-profdata \
-            --output "dist/slim-llvm-linux-${{ matrix.arch }}.profdata"
+            --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata llvm-profdata \
+            --output dist/slim-llvm-linux.profdata
 
       - uses: actions/upload-artifact@v7
         with:
-          name: slim-llvm-profile-linux-${{ matrix.arch }}
-          path: dist/slim-llvm-linux-${{ matrix.arch }}.profdata
+          name: slim-llvm-profile-linux
+          path: dist/slim-llvm-linux.profdata
           if-no-files-found: error
           archive: false
 
@@ -102,13 +99,13 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: slim-llvm-profile-linux-${{ matrix.arch }}
+          name: slim-llvm-profile-linux
           path: profile
 
       - name: Build
         run: |
           bash launcher/build-slim-llvm.sh --source "$RUNNER_TEMP/llvm-project" --arch ${{ matrix.arch }} \
-            --profile "profile/slim-llvm-linux-${{ matrix.arch }}.profdata" --build-dir "$RUNNER_TEMP/build" \
+            --profile profile/slim-llvm-linux.profdata --build-dir "$RUNNER_TEMP/build" \
             --output "dist/slim-llvm-22.1.8-linux-${{ matrix.arch }}.tar.xz"
 
       - uses: actions/upload-artifact@v7

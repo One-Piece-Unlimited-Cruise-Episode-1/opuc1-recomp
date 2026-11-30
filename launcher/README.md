@@ -98,7 +98,8 @@ The setups compile the game with clang on the player's machine, and the compiler
 AppImages bundle this project's own LLVM 22.1.8 (`llvmorg-22.1.8`, the commit llvm-mingw 20260616 is built from):
 `build-slim-llvm.sh` builds it with only the host architecture's back end, clang, lld and llvm-ar/ranlib as one
 multicall binary (`bin/llvm`, the tool names are symlinks), ThinLTO and PGO (`train-slim-llvm-profile.sh` trains
-an instrumented build on `Prepare-NativePrebuilt.sh`, no game code). The official release it replaced carried
+an instrumented x86_64 build on `Prepare-NativePrebuilt.sh`, no game code; aarch64 reuses that profile, because
+training an instrumented aarch64 compiler hung in an SDL3 compiler check). The official release it replaced carried
 every back end and linked clang, lld and llvm-ar statically each on its own.
 `.github/workflows/toolchain.yml` builds both archives and publishes them as a `toolchain-*` prerelease of this
 repository when such a tag is pushed; `prepare-portable-tools.sh` pins each by URL and SHA-256, and

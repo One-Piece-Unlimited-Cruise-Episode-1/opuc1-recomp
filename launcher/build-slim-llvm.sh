@@ -73,8 +73,12 @@ if (( instrumented )); then
 elif [[ -n "$profile" ]]; then
     profile=$(cd "$(dirname "$profile")" && pwd)/$(basename "$profile")
     [[ -f "$profile" ]] || { echo "build-slim-llvm.sh: missing profile $profile" >&2; exit 1; }
-    profile_flags+=(-DLLVM_PROFDATA_FILE="$profile")
-    flavour="ThinLTO + PGO"
+    # toolchain.yml trains on x86_64 only, so on aarch64 the AArch64 back end (and anything else whose IR
+    # differs between the two) finds no matching profile: expected, not worth a warning per function.
+    profile_flags+=(-DLLVM_PROFDATA_FILE="$profile"
+        "-DCMAKE_C_FLAGS=-Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin"
+        "-DCMAKE_CXX_FLAGS=-Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-backend-plugin")
+    flavour="ThinLTO + PGO (profile: $(basename "$profile"))"
 fi
 
 cmake -G Ninja -S "$source_dir/llvm" -B "$build_dir" \
