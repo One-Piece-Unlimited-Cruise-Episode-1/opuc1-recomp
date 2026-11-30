@@ -69,13 +69,13 @@ done
 
 case "$arch" in
     x86_64) slim_llvm_asset=slim-llvm-$llvm_version-linux-x86_64.tar.xz
-            slim_llvm_sha256=
+            slim_llvm_sha256=5e8f4f8c8e44b6f95d7db6943557a181b11575af8c3edccaa474e6e5b1c93611
             cmake_release_arch=x86_64
             cmake_sha256=927b2368a946c37269c3a66225ab00544e756459cdd0b5d0da438694fb9ff802
             ninja_asset=ninja-linux.zip
             ninja_sha256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6 ;;
     aarch64) slim_llvm_asset=slim-llvm-$llvm_version-linux-aarch64.tar.xz
-            slim_llvm_sha256=
+            slim_llvm_sha256=81fdaab543fc4989d68636039b6ca14dcc85326d6cbdafff6640090009b52100
             cmake_release_arch=aarch64
             cmake_sha256=9ea38356dbd3e32e51029a3e09a0f2f8e117ef4fbcaad7a21ffb36409bbd5cb4
             ninja_asset=ninja-linux-aarch64.zip
