@@ -1017,10 +1017,22 @@ inline std::filesystem::path ResolveRelativeToConfig(const std::string& value) {
     return ResolveRelativeTo(ResolveConfigPath().parent_path(), value);
 }
 
-// The extracted DATA directory. Empty when nothing is configured.
+// The extracted DATA directory: [paths] dvd_root when it is set, otherwise
+// assets/DATA beside the executable, where the Windows setup installs the disc
+// (game/opuc1-recomp.exe + game/assets/DATA). Empty when neither exists.
 inline std::filesystem::path ResolvedDvdRoot() {
     const std::string configured = DvdRoot();
-    return configured.empty() ? std::filesystem::path{} : ResolveRelativeToConfig(configured);
+    if (!configured.empty()) {
+        return ResolveRelativeToConfig(configured);
+    }
+    if (const auto executableDirectory = ExecutableDirectory()) {
+        std::error_code ec;
+        const auto bundled = (*executableDirectory / "assets" / "DATA").lexically_normal();
+        if (std::filesystem::is_directory(bundled, ec)) {
+            return bundled;
+        }
+    }
+    return {};
 }
 
 inline bool DiscordPresenceEnabled(bool fallback = true) {

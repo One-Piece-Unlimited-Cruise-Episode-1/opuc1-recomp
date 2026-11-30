@@ -169,7 +169,7 @@ static const fs::path& GetDvdRoot() {
     std::call_once(g_dvdRootOnce, []() {
         const fs::path path = RuntimeConfigFile::ResolvedDvdRoot();
         if (path.empty()) {
-            FailDvdRoot("No DVD root is configured");
+            FailDvdRoot("No DVD root is configured and there is no assets/DATA folder beside the game");
         }
         if (!IsDvdDataRoot(path)) {
             FailDvdRoot("Configured DVD root is not an extracted DATA directory", path);

@@ -12,10 +12,20 @@ internal enum InstallTransactionEntryKind
 internal sealed record InstallTransactionEntry(
     string PreparedPath,
     string DestinationPath,
-    InstallTransactionEntryKind Kind)
+    InstallTransactionEntryKind Kind,
+    string? PreservedChild = null)
 {
     public static InstallTransactionEntry Directory(string preparedPath, string destinationPath) =>
         new(preparedPath, destinationPath, InstallTransactionEntryKind.Directory);
+
+    /// <summary>
+    /// Replaces a directory but carries one named child of the live directory (the game's extracted
+    /// <c>assets</c>) into the replacement by rename, so gigabytes of data are neither copied nor lost. Rollback
+    /// returns the child to the original directory.
+    /// </summary>
+    public static InstallTransactionEntry DirectoryKeeping(string preparedPath, string destinationPath,
+        string preservedChild) =>
+        new(preparedPath, destinationPath, InstallTransactionEntryKind.Directory, preservedChild);
 
     public static InstallTransactionEntry File(string preparedPath, string destinationPath) =>
         new(preparedPath, destinationPath, InstallTransactionEntryKind.File);
@@ -33,7 +43,10 @@ internal sealed class InstallTransaction : IDisposable
     // the first move of an update and its commit, and a document from another version has always
     // been rejected rather than interpreted, so the rename needs no read compatibility - it only
     // needs to be visible as a version change.
-    private const int SchemaVersion = 3;
+    // v4 added an entry's PreservedChild. A v3 journal has none, so it means exactly the same under v4 rules and an
+    // interrupted operation of the previous release is still recovered; an older setup refuses a v4 journal.
+    private const int SchemaVersion = 4;
+    private const int PreviousCompatibleSchemaVersion = 3;
 
     private readonly string _journalPath;
     private readonly IInstallReporter? _reporter;
@@ -85,6 +98,12 @@ internal sealed class InstallTransaction : IDisposable
         {
             foreach (var entry in _journal.Entries)
             {
+                if (entry.OriginalExisted && entry.PreservedChild is { } child)
+                {
+                    var liveChild = Path.Combine(entry.DestinationPath, child);
+                    if (Directory.Exists(liveChild))
+                        Move(liveChild, Path.Combine(entry.PreparedPath, child), InstallTransactionEntryKind.Directory);
+                }
                 if (entry.OriginalExisted)
                     Move(entry.DestinationPath, entry.BackupPath, entry.Kind);
                 Move(entry.PreparedPath, entry.DestinationPath, entry.Kind);
@@ -195,6 +214,9 @@ internal sealed class InstallTransaction : IDisposable
 
     private static void RollBackEntry(TransactionJournalEntry entry)
     {
+        if (entry.OriginalExisted && entry.PreservedChild is not null)
+            ReturnPreservedChild(entry);
+
         var destinationExists = Exists(entry.DestinationPath, entry.Kind);
         if (Exists(entry.BackupPath, entry.Kind))
         {
@@ -218,6 +240,32 @@ internal sealed class InstallTransaction : IDisposable
         if (destinationExists) Delete(entry.DestinationPath, entry.Kind);
     }
 
+    /// <summary>
+    /// Puts a carried child back where the original directory will be restored from, wherever publication stopped:
+    /// still in the prepared tree (moved, not yet swapped), or inside the published replacement (swapped).
+    /// </summary>
+    private static void ReturnPreservedChild(TransactionJournalEntry entry)
+    {
+        var child = entry.PreservedChild!;
+        var inPrepared = Path.Combine(entry.PreparedPath, child);
+        if (Directory.Exists(entry.BackupPath))
+        {
+            // The original was moved aside, so the restore below moves the backup back into place. The child has to
+            // be inside it by then; while the backup exists, the destination can only be the replacement.
+            var inBackup = Path.Combine(entry.BackupPath, child);
+            if (Directory.Exists(inBackup)) return;
+            var inReplacement = Path.Combine(entry.DestinationPath, child);
+            if (Directory.Exists(inReplacement)) Move(inReplacement, inBackup, InstallTransactionEntryKind.Directory);
+            else if (Directory.Exists(inPrepared)) Move(inPrepared, inBackup, InstallTransactionEntryKind.Directory);
+            return;
+        }
+
+        // The original never left its place; only the child may have been carried into the prepared tree.
+        var inOriginal = Path.Combine(entry.DestinationPath, child);
+        if (Directory.Exists(inPrepared) && !Directory.Exists(inOriginal) && Directory.Exists(entry.DestinationPath))
+            Move(inPrepared, inOriginal, InstallTransactionEntryKind.Directory);
+    }
+
     private static List<TransactionJournalEntry> NormalizeEntries(string root, string workRoot,
         IReadOnlyList<InstallTransactionEntry> entries)
     {
@@ -237,6 +285,16 @@ internal sealed class InstallTransaction : IDisposable
                 throw new InvalidDataException($"The prepared path has the wrong entry type: {prepared}");
             if (ExistsAsOtherKind(destination, requested.Kind))
                 throw new InvalidDataException($"The destination has the wrong entry type: {destination}");
+            if (requested.PreservedChild is { } child)
+            {
+                if (requested.Kind != InstallTransactionEntryKind.Directory ||
+                    string.IsNullOrWhiteSpace(child) || Path.GetFileName(child) != child || child is "." or "..")
+                    throw new ArgumentException("A preserved child must be one directory name of a directory entry.");
+                if (System.IO.File.Exists(Path.Combine(prepared, child)) ||
+                    Directory.Exists(Path.Combine(prepared, child)))
+                    throw new InvalidOperationException(
+                        $"The prepared directory already has the child the transaction carries over: {child}");
+            }
 
             foreach (var previous in normalized)
             {
@@ -255,7 +313,8 @@ internal sealed class InstallTransaction : IDisposable
                 DestinationPath = destination,
                 BackupPath = Path.Combine(workRoot, "backup", index.ToString("D4")),
                 Kind = requested.Kind,
-                OriginalExisted = Exists(destination, requested.Kind)
+                OriginalExisted = Exists(destination, requested.Kind),
+                PreservedChild = requested.PreservedChild
             });
         }
         return normalized;
@@ -263,7 +322,8 @@ internal sealed class InstallTransaction : IDisposable
 
     private static void ValidateJournal(string expectedRoot, TransactionJournal journal)
     {
-        if (journal.SchemaVersion != SchemaVersion || journal.TransactionId == Guid.Empty)
+        if (journal.SchemaVersion is not (SchemaVersion or PreviousCompatibleSchemaVersion) ||
+            journal.TransactionId == Guid.Empty)
             throw new InvalidDataException("The interrupted-install journal has an unsupported format.");
 
         var root = InstallOperationPaths.NormalizeRoot(journal.InstallRoot);
@@ -283,6 +343,10 @@ internal sealed class InstallTransaction : IDisposable
             var expectedBackup = Path.Combine(expectedWorkRoot, "backup", index.ToString("D4"));
             if (!Path.GetFullPath(entry.BackupPath).Equals(expectedBackup, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The interrupted-install journal has an invalid backup path.");
+            if (entry.PreservedChild is { } child &&
+                (entry.Kind != InstallTransactionEntryKind.Directory || string.IsNullOrWhiteSpace(child) ||
+                 Path.GetFileName(child) != child || child is "." or ".."))
+                throw new InvalidDataException("The interrupted-install journal has an invalid preserved child.");
         }
     }
 
@@ -382,6 +446,9 @@ internal sealed class InstallTransaction : IDisposable
         public string BackupPath { get; set; } = "";
         public InstallTransactionEntryKind Kind { get; set; }
         public bool OriginalExisted { get; set; }
+
+        /// <summary>A child directory carried from the original directory into the replacement (v4).</summary>
+        public string? PreservedChild { get; set; }
     }
 
     internal enum TransactionState

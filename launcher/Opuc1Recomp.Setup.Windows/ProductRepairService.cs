@@ -45,6 +45,8 @@ internal sealed class ProductRepairService
     {
         if (!_installation.IsPresent)
             throw new InvalidOperationException(ProductNames.DisplayName + " is not installed here.");
+        if (_installation.BuildFilesRemoved)
+            return VerifyWithoutBuildFiles(options.ExpectedDolSha256);
         if (!_installation.HasToolkit)
             throw new InvalidOperationException(
                 "The installed recompilation toolkit is missing. Run the current setup with the disc image first.");
@@ -108,6 +110,26 @@ internal sealed class ProductRepairService
         return new ReconciliationResult(PublicationCommitted: true);
     }
 
+    /// <summary>
+    /// An installation whose build files were removed has nothing to rebuild or republish from. A current game is
+    /// fine as it is; anything else needs the downloaded setup and the disc image.
+    /// </summary>
+    private ReconciliationResult VerifyWithoutBuildFiles(string? expectedDolSha256)
+    {
+        _reporter.Progress(InstallStages.Validate, "Checking whether the installed game is still current...", 3);
+        var toolkitFingerprint = _installation.ResolveToolkitFingerprint();
+        var gameState = _installation.CheckGame(toolkitFingerprint);
+        if (gameState.Status != ProductStatus.Current ||
+            FindDesiredInputDrift(_installation, toolkitFingerprint, expectedDolSha256))
+        {
+            throw new InvalidOperationException(
+                (string.IsNullOrWhiteSpace(gameState.Detail) ? "" : gameState.Detail + " ") +
+                Installation.BuildFilesRemovedMessage);
+        }
+        _reporter.Progress(InstallStages.Publish, "The installed game is already current.", 99);
+        return new ReconciliationResult(PublicationCommitted: false);
+    }
+
     /// <summary>The statuses that can only be resolved by producing the game again.</summary>
     private static bool RequiresCompilation(ProductStatus status) =>
         status is ProductStatus.ToolkitChanged or ProductStatus.Blocked or ProductStatus.Broken;
@@ -116,8 +138,10 @@ internal sealed class ProductRepairService
         string scratchRoot, string? expectedDolSha256, CancellationToken cancellationToken)
     {
         var entries = new List<InstallTransactionEntry>();
+        // The extracted disc lives in game\assets and is carried into the rebuilt game by rename, never copied.
         if (gameOutput is not null)
-            entries.Add(InstallTransactionEntry.Directory(gameOutput, _installation.GameDirectory));
+            entries.Add(InstallTransactionEntry.DirectoryKeeping(gameOutput, _installation.GameDirectory,
+                InstalledLayout.GameAssetsDirectoryName));
         if (syncRuntimeAssets)
             AddRuntimeAssetPublicationEntries(entries, scratchRoot, toolkitFingerprint, cancellationToken);
 

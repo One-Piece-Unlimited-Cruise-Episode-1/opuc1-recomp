@@ -32,7 +32,8 @@ Dolphin user folder) and never overwrites it afterwards.
 
 ```
 opuc1-recomp-setup.exe                         guided install, update or launch
-  --silent --game <image> [--install-dir <dir>] [--sysconf <file>] [--portable] [--progress-json]
+  --silent --game <image> [--install-dir <dir>] [--sysconf <file>] [--portable]
+           [--keep-build-files | --remove-build-files] [--progress-json]
   --verify-inputs --game <image> [--progress-json]
   --check-products [--install-dir <dir>] [--progress-json]     exit 2 = rebuild needed
   --repair-products --install-dir <dir> [--sysconf <file>] [--progress-json]
@@ -50,12 +51,20 @@ diagnostics go to stderr. `--check-products` prints a `products` line with `game
 
 ```
 <install>\opuc1-recomp-setup.exe     the launcher (shortcut target) and uninstaller
-<install>\Game\opuc1-recomp.exe      the compiled game, its DLLs, dsp_coef.bin, build-fingerprint.json
-<install>\GameAssets\DATA\           the extracted disc (the runtime's dvd_root)
-<install>\Toolkit\                   translator, LLVM-MinGW, CMake, Ninja, nodtool
-<install>\BuildWorkspace\            runtime and aurora sources, pinned dependencies, caches of the last build
+<install>\game\opuc1-recomp.exe      the compiled game, its DLLs, dsp_coef.bin, build-fingerprint.json
+<install>\game\assets\DATA\          the extracted disc (the runtime's dvd_root)
+<install>\Toolkit\                   translator, LLVM-MinGW, CMake, Ninja, nodtool          (only if kept)
+<install>\BuildWorkspace\            runtime and aurora sources, pinned dependencies, caches (only if kept)
 <install>\install-state.json, toolkit-state.json, payload-manifest.json, licenses\
 ```
+
+`Toolkit\` and `BuildWorkspace\` are needed only while setup compiles the game. The guided setup asks whether to keep
+them (default: no; `--keep-build-files` on the command line); otherwise they are removed once the game is current, and
+`install-state.json` records `BuildFilesRemoved`. Such an installation launches and passes `--check-products` against
+the toolkit identity recorded in `toolkit-state.json`, but cannot rebuild in place: a damaged game or a new release
+needs the downloaded setup and the disc image again. Without `[paths] dvd_root` in Config.toml the runtime falls back
+to `assets\DATA` beside its executable. Setup moves an installation of the 0.9.x layout (`Game\` + `GameAssets\`) to
+this one by renaming, without extracting the disc again.
 
 Every product records what it was built from (`build-fingerprint.json`: toolkit identity, main.dol SHA-256,
 executable SHA-256). A launch checks that chain; a newer setup or a damaged file leads to a rebuild instead of a

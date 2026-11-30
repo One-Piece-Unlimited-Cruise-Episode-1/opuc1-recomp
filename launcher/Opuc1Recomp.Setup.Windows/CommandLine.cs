@@ -36,6 +36,7 @@ internal sealed record ModeRules
     public bool RequiresXz { get; init; }
     public bool RequiresOutput { get; init; }
     public bool AcceptsPortable { get; init; }
+    public bool AcceptsBuildFilesChoice { get; init; }
 }
 
 internal sealed class CommandLine
@@ -50,6 +51,12 @@ internal sealed class CommandLine
     public string? XzPath { get; private set; }
     public string? OutputPath { get; private set; }
     public bool Portable { get; private set; }
+
+    /// <summary>
+    /// <c>--keep-build-files</c> (true) or <c>--remove-build-files</c> (false); null when neither was given, which
+    /// removes them like the guided setup's default answer.
+    /// </summary>
+    public bool? KeepBuildFiles { get; private set; }
 
     public static bool WantsProgressJson(string[] args) =>
         args.Any(argument => argument.Equals("--progress-json", StringComparison.OrdinalIgnoreCase));
@@ -78,6 +85,8 @@ internal sealed class CommandLine
                 case "--check-products": result.Mode = AppMode.CheckProducts; break;
                 case "--repair-products": result.Mode = AppMode.RepairProducts; break;
                 case "--portable": result.Portable = true; break;
+                case "--keep-build-files": result.SetKeepBuildFiles(true); break;
+                case "--remove-build-files": result.SetKeepBuildFiles(false); break;
                 case "--emit-payload-identities": result.Mode = AppMode.EmitPayloadIdentities; break;
                 case "--payload-root": result.PayloadRootPath = RequireValue(args, ref i); break;
                 case "--pack-payload": result.Mode = AppMode.PackPayload; break;
@@ -104,7 +113,7 @@ internal sealed class CommandLine
         {
             Flag = "--silent",
             AcceptsProgressJson = true, AcceptsGame = true, RequiresGame = true, AcceptsSysconf = true,
-            AcceptsInstallDirectory = true, AcceptsPortable = true
+            AcceptsInstallDirectory = true, AcceptsPortable = true, AcceptsBuildFilesChoice = true
         },
         [AppMode.VerifyInputs] = new ModeRules
         {
@@ -158,6 +167,8 @@ internal sealed class CommandLine
         Reject(ProgressJson && !rules.AcceptsProgressJson, "--progress-json");
         Reject(PayloadRootPath is not null && !rules.RequiresPayloadRoot, "--payload-root");
         Reject(Portable && !rules.AcceptsPortable, "--portable");
+        Reject(KeepBuildFiles is not null && !rules.AcceptsBuildFilesChoice,
+            KeepBuildFiles == true ? "--keep-build-files" : "--remove-build-files");
         Reject(XzPath is not null && !rules.RequiresXz, "--xz");
         Reject(OutputPath is not null && !rules.RequiresOutput, "--output");
 
@@ -178,6 +189,13 @@ internal sealed class CommandLine
             InstallDirectory = ProductInfo.DefaultInstallDirectory;
         if (rules.RequiresInstallDirectory && string.IsNullOrWhiteSpace(InstallDirectory))
             throw new ArgumentException($"--install-dir is required with {rules.Flag}.");
+    }
+
+    private void SetKeepBuildFiles(bool keep)
+    {
+        if (KeepBuildFiles is { } chosen && chosen != keep)
+            throw new ArgumentException("--keep-build-files and --remove-build-files cannot be combined.");
+        KeepBuildFiles = keep;
     }
 
     private static string RequireValue(string[] args, ref int index)

@@ -51,6 +51,10 @@ internal static class SelfTests
         Test("Portable relative path settings", TestPortableRelativePathSettings, failures);
         Test("Portable move healing", TestPortableMoveHealing, failures);
         Test("Install transaction rollback", TestInstallTransactionRollback, failures);
+        Test("Install transaction keeps the game assets", TestInstallTransactionPreservedChild, failures);
+        Test("Installed layout", TestInstalledLayout, failures);
+        Test("Legacy layout migration", TestLegacyLayoutMigration, failures);
+        Test("Installation without build files", TestBuildFilesRemoved, failures);
         Test("Install move transient-lock policy", TestInstallMoveTransientLockPolicy, failures);
         Test("Install scratch recovery", TestInstallScratchRecovery, failures);
         Test("Shortcut round trip", TestShortcutRoundTrip, failures);
@@ -153,7 +157,7 @@ internal static class SelfTests
         var root = Path.Combine(Path.GetTempPath(), "opuc1-release-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var data = Path.Combine(root, "GameAssets", "DATA");
+            var data = InstalledLayout.GameData(root);
             WriteFakeExtractedDisc(data);
             var release = new GameRelease
             {
@@ -696,6 +700,16 @@ internal static class SelfTests
             throw new Exception("--launch did not take an install folder.");
         Rejects("runtime argument forwarding", "--launch", "--", "--windowed");
 
+        if (CommandLine.Parse(["--silent", "--game", "game.iso"]).KeepBuildFiles is not null ||
+            CommandLine.Parse(["--silent", "--game", "game.iso", "--keep-build-files"]).KeepBuildFiles != true ||
+            CommandLine.Parse(["--silent", "--game", "game.iso", "--remove-build-files"]).KeepBuildFiles != false)
+            throw new Exception("The build-files choice of a silent install did not parse.");
+        Rejects("both build-files choices", "--silent", "--game", "game.iso", "--keep-build-files",
+            "--remove-build-files");
+        Rejects("a build-files choice outside an install", "--launch", "--keep-build-files");
+        Rejects("a build-files choice for repair", "--repair-products", "--install-dir", "C:\\Games\\OPUC",
+            "--remove-build-files");
+
         var check = CommandLine.Parse(["--check-products", "--install-dir", "C:\\Games\\OPUC", "--progress-json"]);
         if (check.Mode != AppMode.CheckProducts || !check.ProgressJson)
             throw new Exception("The product check contract did not parse.");
@@ -754,7 +768,7 @@ internal static class SelfTests
             if (PortableRoot.TryFind(deep) is not null)
                 throw new Exception("The portable search walked further up than its depth bound.");
 
-            if (!PortableRoot.Contains(root, Path.Combine(install, "GameAssets", "DATA")) ||
+            if (!PortableRoot.Contains(root, InstalledLayout.GameData(install)) ||
                 PortableRoot.Contains(root, Path.Combine(Path.GetTempPath(), "elsewhere")))
                 throw new Exception("Portable containment did not classify paths correctly.");
 
@@ -921,7 +935,7 @@ internal static class SelfTests
             PortableRoot.Create(root);
             var install = Path.Combine(root, "Install");
             var config = Path.Combine(root, PortableRoot.UserDataDirectoryName, "Config.toml");
-            var dvdRoot = Path.Combine(install, "GameAssets", "DATA");
+            var dvdRoot = InstalledLayout.GameData(install);
             var outsideDvd = Path.Combine(Path.GetTempPath(), "opuc1-outside-" + Guid.NewGuid().ToString("N"));
 
             RuntimeConfiguration.SetDvdRoot(config, dvdRoot);
@@ -1103,6 +1117,252 @@ internal static class SelfTests
         {
             if (Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
         }
+    }
+
+    /// <summary>
+    /// A rebuilt game replaces game\ as a whole while game\assets (gigabytes of extracted disc) is carried over by
+    /// rename. Every way the publication can stop has to leave the assets inside the game directory that is live.
+    /// </summary>
+    private static void TestInstallTransactionPreservedChild()
+    {
+        var parent = Path.Combine(Path.GetTempPath(), "opuc1-preserved-" + Guid.NewGuid().ToString("N"));
+        var install = Path.Combine(parent, "install");
+        var live = Path.Combine(install, "game");
+        var asset = Path.Combine(live, "assets", "DATA", "sys", "fst.bin");
+        string Prepare(string name)
+        {
+            var prepared = Path.Combine(parent, name);
+            Directory.CreateDirectory(prepared);
+            File.WriteAllText(Path.Combine(prepared, "game.exe"), name);
+            return prepared;
+        }
+        void ExpectLive(string executable, string description)
+        {
+            if (!File.Exists(asset) || File.ReadAllText(asset) != "fst" ||
+                File.ReadAllText(Path.Combine(live, "game.exe")) != executable)
+                throw new Exception(description);
+            if (File.Exists(InstallOperationPaths.GetJournalPath(install)))
+                throw new Exception(description + " (the journal was left behind)");
+        }
+        InstallTransactionEntry Keeping(string prepared) =>
+            InstallTransactionEntry.DirectoryKeeping(prepared, live, InstalledLayout.GameAssetsDirectoryName);
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(asset)!);
+            File.WriteAllText(asset, "fst");
+            File.WriteAllText(Path.Combine(live, "game.exe"), "old");
+
+            using (var transaction = InstallTransaction.Begin(install, null, Keeping(Prepare("rolled-back"))))
+            {
+                transaction.Publish();
+                if (File.ReadAllText(Path.Combine(live, "game.exe")) != "rolled-back" || !File.Exists(asset))
+                    throw new Exception("Publication did not carry the assets into the replacement.");
+            }
+            ExpectLive("old", "Rolling back did not return the assets to the original game directory.");
+
+            // Killed after the assets were carried into the prepared tree, before the swap.
+            var interrupted = Prepare("interrupted-before-swap");
+            InstallTransaction.Begin(install, null, Keeping(interrupted));
+            Directory.Move(Path.Combine(live, "assets"), Path.Combine(interrupted, "assets"));
+            InstallTransaction.Recover(install);
+            ExpectLive("old", "Recovery before the swap lost the assets.");
+
+            // Killed after the swap, before the commit.
+            InstallTransaction.Begin(install, null, Keeping(Prepare("interrupted-after-swap"))).Publish();
+            InstallTransaction.Recover(install);
+            ExpectLive("old", "Recovery after the swap did not restore the original game with its assets.");
+
+            using (var transaction = InstallTransaction.Begin(install, null, Keeping(Prepare("committed"))))
+            {
+                transaction.Publish();
+                transaction.Commit();
+            }
+            ExpectLive("committed", "A committed rebuild did not keep the assets.");
+
+            var conflicting = Prepare("conflicting");
+            Directory.CreateDirectory(Path.Combine(conflicting, "assets"));
+            try
+            {
+                InstallTransaction.Begin(install, null, Keeping(conflicting)).Dispose();
+                throw new Exception("A prepared game that already has assets was accepted.");
+            }
+            catch (InvalidOperationException) { }
+            ExpectLive("committed", "A refused transaction changed the live game.");
+        }
+        finally
+        {
+            if (Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
+        }
+    }
+
+    /// <summary>The disc lives below the game in lower-case folders, not beside it.</summary>
+    private static void TestInstalledLayout()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opuc1-layout");
+        var installation = new Installation(root);
+        if (installation.GameDirectory != Path.Combine(root, "game") ||
+            installation.GameAssetsDirectory != Path.Combine(root, "game", "assets") ||
+            installation.GameDataDirectory != Path.Combine(root, "game", "assets", "DATA") ||
+            installation.GameExecutable != Path.Combine(root, "game", ProductNames.GameExecutableBaseName + ".exe"))
+            throw new Exception("The installed game layout is not game\\ with game\\assets\\DATA.");
+        if (!FileSystemUtilities.PathContains(installation.GameDirectory, installation.GameDataDirectory))
+            throw new Exception("The game data is not below the game directory.");
+    }
+
+    /// <summary>An installation of the old Game\ + GameAssets\ layout is renamed in place, never copied.</summary>
+    private static void TestLegacyLayoutMigration()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opuc1-migration-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Portable, so the test writes its own Config.toml instead of the user's.
+            PortableRoot.Create(root);
+            var install = Path.Combine(root, "Install");
+            var installation = new Installation(install);
+            var config = RuntimeConfiguration.ResolveConfigPath(install);
+            var reporter = new RecordingReporter([], []);
+            var legacyFst = Path.Combine(InstalledLayout.LegacyGameData(install), "sys", "fst.bin");
+            var fst = Path.Combine(installation.GameDataDirectory, "sys", "fst.bin");
+            Directory.CreateDirectory(Path.Combine(install, "Game"));
+            File.WriteAllText(Path.Combine(install, "Game", "opuc1-recomp.exe"), "exe");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyFst)!);
+            File.WriteAllText(legacyFst, "fst");
+            RuntimeConfiguration.SetDvdRoot(config, InstalledLayout.LegacyGameData(install));
+
+            string[] TopLevel() => new DirectoryInfo(install).GetDirectories().Select(d => d.Name).ToArray();
+
+            if (!LegacyLayoutMigration.Migrate(installation, reporter))
+                throw new Exception("An old-layout installation was not migrated.");
+            if (!TopLevel().SequenceEqual(["game"], StringComparer.Ordinal))
+                throw new Exception("The migrated root holds " + string.Join(", ", TopLevel()) + ", not just game.");
+            if (!File.Exists(fst) || File.ReadAllText(fst) != "fst" ||
+                !File.Exists(Path.Combine(installation.GameDirectory, "opuc1-recomp.exe")))
+                throw new Exception("The game or its extracted disc did not end up in game\\ and game\\assets\\.");
+            if (!FileSystemUtilities.PathsEqual(RuntimeConfiguration.GetResolvedPath(config, "dvd_root")!,
+                    installation.GameDataDirectory))
+                throw new Exception("dvd_root still names the old GameAssets folder.");
+            if (LegacyLayoutMigration.Migrate(installation, reporter))
+                throw new Exception("A current layout was migrated again.");
+
+            // A leftover GameAssets beside a complete game\assets is removed; the current disc stays.
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyFst)!);
+            File.WriteAllText(legacyFst, "stale");
+            var elsewhere = Path.Combine(root, "Elsewhere", "DATA");
+            RuntimeConfiguration.SetDvdRoot(config, elsewhere);
+            LegacyLayoutMigration.Migrate(installation, reporter);
+            if (Directory.Exists(InstalledLayout.LegacyGameAssets(install)) || File.ReadAllText(fst) != "fst")
+                throw new Exception("A leftover GameAssets folder was not removed in favour of game\\assets.");
+            if (!FileSystemUtilities.PathsEqual(RuntimeConfiguration.GetResolvedPath(config, "dvd_root")!, elsewhere))
+                throw new Exception("Migration rewrote a dvd_root this installation does not own.");
+
+            // Killed between the two renames of Game -> game.
+            Directory.Move(installation.GameDirectory,
+                Path.Combine(install, LegacyLayoutMigration.CaseRenameDirectoryName));
+            LegacyLayoutMigration.Migrate(installation, reporter);
+            if (!TopLevel().SequenceEqual(["game"], StringComparer.Ordinal) || !File.Exists(fst))
+                throw new Exception("An interrupted rename of the game directory was not finished.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>
+    /// The user chose not to keep the build files: the game stays launchable against its recorded toolkit identity,
+    /// and anything that would need a rebuild points at the downloaded setup instead of failing obscurely.
+    /// </summary>
+    private static void TestBuildFilesRemoved()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "opuc1-no-build-files-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var (installation, toolkit, dolSha) = CreateCurrentFakeInstallation(root);
+            var reporter = new RecordingReporter([], []);
+            var manifest = new PayloadManifest
+            {
+                ToolkitFingerprint = toolkit,
+                RuntimeAssetsFingerprint = installation.ReadToolkitState()!.RuntimeAssetsFingerprint
+            };
+            var release = new GameRelease { GameId = ProductNames.GameId, DolSha256 = dolSha };
+
+            ProductStatus Status() => installation.CheckGame(installation.ResolveToolkitFingerprint()).Status;
+
+            InstallerEngine.RemoveBuildFiles(installation, reporter);
+            if (Directory.Exists(installation.ToolkitDirectory) || Directory.Exists(installation.WorkspaceDirectory))
+                throw new Exception("Toolkit or BuildWorkspace survived the removal.");
+            if (Directory.EnumerateDirectories(root, ".opuc1-scratch-*").Any())
+                throw new Exception("The removal left its scratch directory behind.");
+            if (!installation.BuildFilesRemoved || installation.HasToolkit)
+                throw new Exception("The removal was not recorded in install-state.json.");
+            if (!File.Exists(Path.Combine(installation.GameDataDirectory, "sys", "fst.bin")))
+                throw new Exception("Removing the build files touched the game assets.");
+            if (Status() != ProductStatus.Current)
+                throw new Exception("A game whose build files were removed is no longer launchable.");
+            if (installation.ResolveToolkitPackageFingerprint().Length != 0)
+                throw new Exception("A removed toolkit package still reports an identity to reuse.");
+            if (!InstallerEngine.GameIsCurrentWithoutBuildFiles(installation, manifest, release))
+                throw new Exception("Rerunning the same release would rebuild a current game.");
+            if (InstallerEngine.GameIsCurrentWithoutBuildFiles(installation,
+                    new PayloadManifest { ToolkitFingerprint = toolkit, RuntimeAssetsFingerprint = "other" }, release))
+                throw new Exception("A release with other runtime assets was taken as already installed.");
+
+            var repair = new ProductRepairService(installation, reporter);
+            if (repair.RepairAsync(new ProductRepairService.ReconcileOptions()).GetAwaiter().GetResult()
+                .PublicationCommitted)
+                throw new Exception("Repairing a current game without build files published something.");
+
+            var executable = File.ReadAllBytes(installation.GameExecutable);
+            executable[0] ^= 0xFF;
+            File.WriteAllBytes(installation.GameExecutable, executable);
+            if (Status() != ProductStatus.Blocked)
+                throw new Exception("A replaced executable was not caught without build files.");
+            try
+            {
+                repair.RepairAsync(new ProductRepairService.ReconcileOptions()).GetAwaiter().GetResult();
+                throw new Exception("A broken game without build files was reported as repaired.");
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains(ProductInfo.SetupCopyName,
+                                                           StringComparison.Ordinal)) { }
+            executable[0] ^= 0xFF;
+            File.WriteAllBytes(installation.GameExecutable, executable);
+
+            var state = installation.ReadInstallState()!;
+            state.BuildFilesRemoved = false;
+            JsonState.Write(installation.InstallStatePath, state, StateJsonContext.Default);
+            if (Status() != ProductStatus.Blocked)
+                throw new Exception("A missing toolkit without the recorded removal was not blocked.");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>A complete, current installation over the fake toolkit, with its disc in game\assets.</summary>
+    private static (Installation Installation, string Toolkit, string DolSha) CreateCurrentFakeInstallation(
+        string root)
+    {
+        CreateFakeToolkit(root);
+        var installation = new Installation(root);
+        WriteFakeExtractedDisc(installation.GameDataDirectory);
+        var dolSha = InputValidation.Sha256File(Path.Combine(installation.GameDataDirectory, "sys", "main.dol"));
+        var toolkit = ToolkitFingerprint.Compute(root);
+        installation.WriteToolkitState(toolkit, ToolkitFingerprint.ComputePackage(root), "test",
+            ToolkitFingerprint.ComputeRuntimeAssets(root));
+        JsonState.Write(installation.InstallStatePath, new InstallState
+        {
+            InstallDir = root, GameId = ProductNames.GameId, DolSha256 = dolSha
+        }, StateJsonContext.Default);
+
+        File.WriteAllBytes(installation.GameExecutable, new byte[128 * 1024]);
+        CopyFakeRuntimeAssets(root, installation.GameDirectory);
+        JsonState.Write(Path.Combine(installation.GameDirectory, LocalBuildProvenance.FileName),
+            new LocalBuildProvenance { SchemaVersion = 1, Profile = Installation.GameProfile, DolSha256 = dolSha },
+            StateJsonContext.Default);
+        LocalBuildService.WriteFingerprint(installation.GameDirectory, toolkit, dolSha);
+        return (installation, toolkit, dolSha);
     }
 
     private static void TestInstallScratchRecovery()

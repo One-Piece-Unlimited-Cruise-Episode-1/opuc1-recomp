@@ -57,6 +57,14 @@ internal static class GuidedSetup
                 return LaunchAndWait(installation.Root);
             }
 
+            if (!hasPayload && installation.BuildFilesRemoved)
+            {
+                // Nothing to rebuild from: the build files were removed after the last install.
+                Console.Out.WriteLine($"The installed game needs to be rebuilt: {state.Detail}");
+                Console.Out.WriteLine(Installation.BuildFilesRemovedMessage);
+                return 2;
+            }
+
             if (!hasPayload)
             {
                 // The installed copy carries no payload, so all it can do is rebuild from what is installed.
@@ -117,6 +125,8 @@ internal static class GuidedSetup
             }
         }
 
+        var keepBuildFiles = AskKeepBuildFiles(new Installation(installDirectory));
+
         Console.Out.WriteLine();
         Console.Out.WriteLine("Setup now extracts the disc, translates the game and compiles it on this PC.");
         Console.Out.WriteLine("This takes a while the first time (about 20 GB of free space are needed).");
@@ -129,7 +139,8 @@ internal static class GuidedSetup
             {
                 GamePath = game,
                 InstallDirectory = installDirectory,
-                SysconfPath = sysconf
+                SysconfPath = sysconf,
+                KeepBuildFiles = keepBuildFiles
             }, cancellationSignal.Token).GetAwaiter().GetResult();
         }
         Console.Out.WriteLine();
@@ -177,12 +188,27 @@ internal static class GuidedSetup
         return installation.ResolveToolkitFingerprint().Equals(manifest.ToolkitFingerprint, StringComparison.Ordinal);
     }
 
-    private static bool Confirm(string question)
+    private static bool Confirm(string question, bool defaultAnswer = true)
     {
-        Console.Out.Write(question + " [Y/n] ");
-        var answer = Console.ReadLine();
-        return answer is null || answer.Trim().Length == 0 ||
-               answer.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase);
+        Console.Out.Write(question + (defaultAnswer ? " [Y/n] " : " [y/N] "));
+        var answer = Console.ReadLine()?.Trim();
+        if (string.IsNullOrEmpty(answer)) return defaultAnswer;
+        return answer.StartsWith("y", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Whether to keep Toolkit and BuildWorkspace once the game is compiled. The default is to remove them, unless an
+    /// installation being updated kept them last time.
+    /// </summary>
+    private static bool AskKeepBuildFiles(Installation installation)
+    {
+        var keptBefore = installation.IsPresent && !installation.BuildFilesRemoved && installation.HasToolkit;
+        Console.Out.WriteLine();
+        Console.Out.WriteLine("After the game is compiled, setup can keep or remove the translated source and the build");
+        Console.Out.WriteLine($"tools ({InstalledLayout.ToolkitDirectoryName} and {InstalledLayout.WorkspaceDirectoryName}, about 1 GB or more with the build caches).");
+        Console.Out.WriteLine("Keep them if you want to change the recompilation's build configuration and recompile the");
+        Console.Out.WriteLine("game yourself, or to make later updates faster. Without them only the game folder stays.");
+        return Confirm("Keep the translated source and build tools?", defaultAnswer: keptBefore);
     }
 
     /// <summary>A file chosen in the Windows file dialog, or typed in the console when the dialog is unavailable.</summary>

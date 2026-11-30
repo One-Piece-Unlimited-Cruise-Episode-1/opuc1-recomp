@@ -9,8 +9,20 @@ internal static class InstalledLayout
 {
     public const string ToolkitDirectoryName = "Toolkit";
     public const string WorkspaceDirectoryName = "BuildWorkspace";
-    public const string GameDirectoryName = "Game";
-    public const string GameAssetsDirectoryName = "GameAssets";
+
+    /// <summary>
+    /// The compiled game. Lower case on purpose; it is not part of any toolkit identity, so the name only has to agree
+    /// with <see cref="LegacyGameDirectoryName"/> migration.
+    /// </summary>
+    public const string GameDirectoryName = "game";
+
+    /// <summary>The extracted disc, below <see cref="GameDirectoryName"/>; holds <c>DATA\sys</c> and <c>DATA\files</c>.</summary>
+    public const string GameAssetsDirectoryName = "assets";
+
+    /// <summary>Layout of 0.9.x and earlier: <c>Game\</c> and <c>GameAssets\</c> side by side in the install root.</summary>
+    public const string LegacyGameDirectoryName = "Game";
+    public const string LegacyGameAssetsDirectoryName = "GameAssets";
+
     public const string InstallStateFileName = "install-state.json";
     public const string PayloadManifestFileName = "payload-manifest.json";
 
@@ -26,6 +38,14 @@ internal static class InstalledLayout
 
     public static string Toolkit(string root) => Path.Combine(root, ToolkitDirectoryName);
     public static string Workspace(string root) => Path.Combine(root, WorkspaceDirectoryName);
+    public static string Game(string root) => Path.Combine(root, GameDirectoryName);
+    public static string GameAssets(string root) => Path.Combine(root, GameDirectoryName, GameAssetsDirectoryName);
+
+    /// <summary>The extracted disc's <c>DATA</c> directory: the runtime's <c>dvd_root</c>.</summary>
+    public static string GameData(string root) => Path.Combine(GameAssets(root), "DATA");
+
+    public static string LegacyGameAssets(string root) => Path.Combine(root, LegacyGameAssetsDirectoryName);
+    public static string LegacyGameData(string root) => Path.Combine(LegacyGameAssets(root), "DATA");
 
     /// <summary>
     /// The pinned offline dependency sources shipped under <c>BuildWorkspace\Dependencies</c>. This is the one list:

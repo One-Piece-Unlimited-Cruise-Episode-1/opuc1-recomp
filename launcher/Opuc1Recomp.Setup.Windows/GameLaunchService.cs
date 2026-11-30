@@ -38,10 +38,13 @@ internal static class GameLaunchService
             throw new InvalidDataException(
                 $"{ProductNames.DisplayName} is not installed at {installation.Root}. Run setup with your disc image first.");
 
-        throw new InvalidDataException((string.IsNullOrWhiteSpace(state.Detail)
+        var detail = string.IsNullOrWhiteSpace(state.Detail)
             ? "The game must be repaired before it can be launched."
-            : state.Detail) + $" Run setup again (or {ProductInfo.SetupCopyName} --repair-products --install-dir " +
-                              $"\"{installation.Root}\").");
+            : state.Detail;
+        if (installation.BuildFilesRemoved)
+            throw new InvalidDataException(detail + " " + Installation.BuildFilesRemovedMessage);
+        throw new InvalidDataException(detail + $" Run setup again (or {ProductInfo.SetupCopyName} --repair-products " +
+                                       $"--install-dir \"{installation.Root}\").");
     }
 
     /// <summary>Validates the executable, inputs, build provenance and runtime assets before a launch.</summary>

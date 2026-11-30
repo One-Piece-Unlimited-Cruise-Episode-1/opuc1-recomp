@@ -16,6 +16,13 @@ internal sealed class InstallOptions
     /// the <c>portable.txt</c> marker and a <c>UserData</c> directory, and all runtime user state stays inside it.
     /// </summary>
     public bool Portable { get; init; }
+
+    /// <summary>
+    /// Keep <c>Toolkit</c> and <c>BuildWorkspace</c> (the translated source, the build tools and the build caches)
+    /// after the game is compiled. When false they are removed once the game is published and current; the game
+    /// then runs from <c>game\</c> alone, and only a downloaded setup run with the disc image can compile it again.
+    /// </summary>
+    public bool KeepBuildFiles { get; init; }
 }
 
 /// <summary>A clean retail release the payload installs, as pinned by its projects/*/recomp.yml.</summary>
@@ -79,6 +86,13 @@ internal sealed class InstallState
     public string ToolkitReleaseTag { get; set; } = "";
     public string GameId { get; set; } = "";
     public string DolSha256 { get; set; } = "";
+
+    /// <summary>
+    /// The user chose not to keep the build files: <c>Toolkit</c> and <c>BuildWorkspace</c> were removed after the
+    /// game was compiled. The product is then checked against the toolkit identity recorded in toolkit-state.json,
+    /// which was verified when it was built, and it cannot be rebuilt in place.
+    /// </summary>
+    public bool BuildFilesRemoved { get; set; }
 }
 
 /// <summary>

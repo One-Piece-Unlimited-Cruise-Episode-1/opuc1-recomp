@@ -66,9 +66,12 @@ internal sealed class Installation
     public string WorkspaceDirectory => InstalledLayout.Workspace(Root);
     public string WorkspaceAssetsDirectory => Path.Combine(WorkspaceDirectory, "Assets");
     public string WorkspaceIconDirectory => Path.Combine(WorkspaceDirectory, "build", "icon");
-    public string GameDirectory => Path.Combine(Root, InstalledLayout.GameDirectoryName);
+    public string GameDirectory => InstalledLayout.Game(Root);
     public string GameExecutable => Path.Combine(GameDirectory, ProductNames.GameExecutableBaseName + ".exe");
-    public string GameDataDirectory => Path.Combine(Root, InstalledLayout.GameAssetsDirectoryName, "DATA");
+
+    /// <summary>The extracted disc below the game (<c>game\assets</c>); a rebuild of the game carries it over.</summary>
+    public string GameAssetsDirectory => InstalledLayout.GameAssets(Root);
+    public string GameDataDirectory => InstalledLayout.GameData(Root);
     public string InstallStatePath => Path.Combine(Root, InstalledLayout.InstallStateFileName);
     public string ToolkitStatePath => Path.Combine(Root, ToolkitState.FileName);
 
@@ -130,6 +133,17 @@ internal sealed class Installation
 
     public InstallState? ReadInstallState() => JsonState.TryRead<InstallState>(InstallStatePath, StateJsonContext.Default);
 
+    /// <summary>
+    /// The user chose not to keep the build files and they were removed after the game was compiled. Such an
+    /// installation has no toolkit on purpose: it launches against its recorded toolkit identity and cannot rebuild.
+    /// </summary>
+    public bool BuildFilesRemoved => ReadCurrentInstallState() is { BuildFilesRemoved: true };
+
+    /// <summary>What to tell the user when an installation without build files would have to compile the game.</summary>
+    public static string BuildFilesRemovedMessage =>
+        "The translated source and build tools were removed after this installation was compiled, so the game " +
+        $"cannot be rebuilt in place. Run the downloaded {ProductInfo.SetupCopyName} again with your disc image.";
+
     /// <summary>The six-character game id in an extracted disc's <c>sys/boot.bin</c>.</summary>
     internal static string ReadDiscGameId(string dataRoot)
     {
@@ -142,20 +156,22 @@ internal sealed class Installation
     internal ToolkitState? ReadToolkitState() => JsonState.TryRead<ToolkitState>(ToolkitStatePath, StateJsonContext.Default);
 
     /// <summary>
-    /// The identity of the installed toolkit. Inspection never writes or adopts state: a missing toolkit provenance
-    /// record must not silently make an existing product look trustworthy.
+    /// The identity of the installed toolkit, or of the toolkit the game was built with when the build files were
+    /// removed on purpose (<see cref="BuildFilesRemoved"/>). Inspection never writes or adopts state: a missing
+    /// toolkit provenance record must not silently make an existing product look trustworthy.
     /// </summary>
     public string ResolveToolkitFingerprint()
     {
         var state = ReadToolkitState();
         if (state is { SchemaVersion: 2 } && !string.IsNullOrEmpty(state.ToolkitFingerprint) &&
-            !string.IsNullOrEmpty(state.ToolkitPackageFingerprint) && HasToolkit)
+            !string.IsNullOrEmpty(state.ToolkitPackageFingerprint) && (HasToolkit || BuildFilesRemoved))
             return state.ToolkitFingerprint;
         return "";
     }
 
     /// <summary>The recorded package identity of the installed Toolkit directory, under the same fail-closed rules
-    /// as <see cref="ResolveToolkitFingerprint"/>.</summary>
+    /// as <see cref="ResolveToolkitFingerprint"/>. Empty when the build files were removed: there is no package on
+    /// disk to reuse.</summary>
     public string ResolveToolkitPackageFingerprint()
     {
         var state = ReadToolkitState();
@@ -233,8 +249,12 @@ internal sealed class Installation
                fingerprint.DolSha256.Equals(expectedDolSha256, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// A launchable product needs its toolkit identity, and either that toolkit on disk or the recorded decision that
+    /// it was removed after a verified build.
+    /// </summary>
     private bool HasUsableToolkit(string toolkitFingerprint) =>
-        HasToolkit && !string.IsNullOrWhiteSpace(toolkitFingerprint);
+        (HasToolkit || BuildFilesRemoved) && !string.IsNullOrWhiteSpace(toolkitFingerprint);
 
     private static ProductState MissingToolkit() =>
         new(ProductStatus.Blocked,

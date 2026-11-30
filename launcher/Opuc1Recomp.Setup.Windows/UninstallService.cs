@@ -48,9 +48,13 @@ internal static class UninstallService
 
         if (configPath is not null)
         {
-            TryCleanup("remove the installed game path from the runtime configuration", quiet,
-                () => RuntimeConfiguration.RemoveDvdRootIfOwned(configPath,
-                    Path.Combine(installDirectory, InstalledLayout.GameAssetsDirectoryName, "DATA")));
+            // The legacy path covers an installation of the old layout that was never updated.
+            foreach (var owned in new[]
+                     {
+                         InstalledLayout.GameData(installDirectory), InstalledLayout.LegacyGameData(installDirectory)
+                     })
+                TryCleanup("remove the installed game path from the runtime configuration", quiet,
+                    () => RuntimeConfiguration.RemoveDvdRootIfOwned(configPath, owned));
         }
 
         Exception? lastError = null;

@@ -60,6 +60,10 @@ internal sealed class InstallerEngine
             _reporter.Diagnostic($"Installing as a portable installation under {portableRoot}.");
         }
 
+        // An installation of an older layout keeps its extracted disc: it is renamed into game\assets before the
+        // reuse decision below looks for it there.
+        if (existing.IsPresent) LegacyLayoutMigration.Migrate(existing, _reporter);
+
         var candidateToolkitFingerprint = manifest.ToolkitFingerprint;
         var candidateToolkitPackageFingerprint = manifest.ToolkitPackageFingerprint;
         var candidateRuntimeAssetsFingerprint = manifest.RuntimeAssetsFingerprint;
@@ -67,7 +71,13 @@ internal sealed class InstallerEngine
         var installedToolkitPackageFingerprint = existing.IsPresent ? existing.ResolveToolkitPackageFingerprint() : "";
         var reusableGameAssets = FindReusableGameAssets(existing, release);
 
-        var sameToolkit = existing.IsPresent && reusableGameAssets is not null &&
+        // Without build files nothing can be reconciled in place. A game that is already current needs only the
+        // release metadata; any other case installs the toolkit again and goes through the full build below.
+        var buildFilesRemoved = existing.IsPresent && existing.BuildFilesRemoved;
+        var metadataOnly = buildFilesRemoved && !options.KeepBuildFiles && reusableGameAssets is not null &&
+                           GameIsCurrentWithoutBuildFiles(existing, manifest, release);
+
+        var sameToolkit = existing.IsPresent && reusableGameAssets is not null && !buildFilesRemoved &&
                           installedToolkitFingerprint.Equals(candidateToolkitFingerprint, StringComparison.Ordinal);
         var samePackageContent = existing.IsPresent &&
                                  installedToolkitPackageFingerprint.Equals(candidateToolkitPackageFingerprint,
@@ -77,8 +87,9 @@ internal sealed class InstallerEngine
         var runtimeAssetsCurrent = sameToolkit && RuntimeAssetsAreCurrent(existing,
             candidateRuntimeAssetsFingerprint, cancellationToken);
         var installedNodTool = Path.Combine(existing.ToolkitDirectory, "nodtool.exe");
-        var extractToolkit = MustRefreshToolkit(sameToolkit, samePackageContent, File.Exists(installedNodTool));
-        var extractWorkspace = !sameToolkit || !runtimeAssetsCurrent;
+        var extractToolkit = !metadataOnly &&
+                             MustRefreshToolkit(sameToolkit, samePackageContent, File.Exists(installedNodTool));
+        var extractWorkspace = !metadataOnly && (!sameToolkit || !runtimeAssetsCurrent);
 
         _reporter.Progress(InstallStages.ExtractToolkit, "Unpacking the local recompilation toolkit...", 4);
         if (extractToolkit) payload.ExtractDirectory(InstalledLayout.ToolkitDirectoryName, toolkit);
@@ -92,6 +103,17 @@ internal sealed class InstallerEngine
         payload.ExtractDirectory("licenses", Path.Combine(staging, "licenses"));
         payload.ExtractEntry(InstalledLayout.PayloadManifestFileName,
             Path.Combine(staging, InstalledLayout.PayloadManifestFileName));
+
+        if (metadataOnly)
+        {
+            _reporter.Diagnostic("The installed game is current and its build files were removed; only the " +
+                                 "release metadata is published.");
+            PrepareMetadata(staging, manifest, BuildInstallState(existing.ReadInstallState(), installDirectory,
+                manifest, release, buildFilesRemoved: true));
+            Publish(staging, installDirectory, [], cancellationToken, createShortcuts: firstInstall);
+            SeedSysconf(installDirectory, sysconfSource);
+            return;
+        }
 
         if (sameToolkit)
         {
@@ -122,22 +144,73 @@ internal sealed class InstallerEngine
                     candidateRuntimeAssetsFingerprint, remainingCancellation);
             Publish(staging, installDirectory, releaseEntries, remainingCancellation, createShortcuts: firstInstall);
             SeedSysconf(installDirectory, sysconfSource);
+            if (!options.KeepBuildFiles) RemoveBuildFiles(existing, _reporter);
             return;
         }
 
         EnsureSufficientRemainingDiskSpace(installDirectory, needsExtractedDisc: reusableGameAssets is null,
             needsLocalBuild: true);
 
+        string? stagedGameAssets = null;
         if (reusableGameAssets is null)
         {
-            await ExtractGameAssetsAsync(nodTool, options.GamePath,
-                Path.Combine(staging, InstalledLayout.GameAssetsDirectoryName), release, cancellationToken);
+            stagedGameAssets = Path.Combine(staging, "game-assets");
+            await ExtractGameAssetsAsync(nodTool, options.GamePath, stagedGameAssets, release, cancellationToken);
         }
 
         await PublishToolkitAndBuildAsync(existing, staging, workspace, manifest, release, previousState,
-            publishGameAssets: reusableGameAssets is null, createShortcuts: firstInstall,
-            cancellationToken: cancellationToken);
+            stagedGameAssets, createShortcuts: firstInstall, cancellationToken: cancellationToken);
         SeedSysconf(installDirectory, sysconfSource);
+        if (!options.KeepBuildFiles) RemoveBuildFiles(existing, _reporter);
+    }
+
+    /// <summary>
+    /// Whether an installation without build files already runs exactly what this release would build: the same
+    /// toolkit and copied runtime assets, built from this release's main.dol.
+    /// </summary>
+    internal static bool GameIsCurrentWithoutBuildFiles(Installation existing, PayloadManifest manifest,
+        GameRelease release)
+    {
+        var toolkitState = existing.ReadToolkitState();
+        return toolkitState is not null &&
+               toolkitState.ToolkitFingerprint.Equals(manifest.ToolkitFingerprint, StringComparison.Ordinal) &&
+               toolkitState.RuntimeAssetsFingerprint.Equals(manifest.RuntimeAssetsFingerprint,
+                   StringComparison.Ordinal) &&
+               existing.CheckGame(manifest.ToolkitFingerprint).Status == ProductStatus.Current &&
+               existing.ProductUsesGameInputs(manifest.ToolkitFingerprint, release.DolSha256);
+    }
+
+    /// <summary>
+    /// Removes Toolkit and BuildWorkspace from an installation whose game is now current, because the user chose not
+    /// to keep them. The decision is recorded first, so an interrupted removal still leaves a launchable game; both
+    /// directories are then renamed into operation scratch, which the next locked operation deletes if this one
+    /// cannot.
+    /// </summary>
+    internal static void RemoveBuildFiles(Installation installation, IInstallReporter reporter)
+    {
+        var state = installation.ReadInstallState()
+                    ?? throw new InvalidDataException("The installation state is missing after a successful install.");
+        reporter.Progress(InstallStages.Publish, "Removing the translated source and build tools...", 99);
+        state.BuildFilesRemoved = true;
+        JsonState.Write(installation.InstallStatePath, state, StateJsonContext.Default);
+
+        using var trash = InstallScratchSpace.CreateInsideInstall(installation.Root, reporter);
+        foreach (var name in new[] { InstalledLayout.ToolkitDirectoryName, InstalledLayout.WorkspaceDirectoryName })
+        {
+            var directory = Path.Combine(installation.Root, name);
+            if (!Directory.Exists(directory)) continue;
+            try
+            {
+                Directory.Move(directory, Path.Combine(trash.Root, name));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The game is installed and launchable either way; a leftover folder only costs disk space and is
+                // replaced or removed by the next setup run.
+                reporter.Diagnostic($"{directory} could not be removed: {ex.Message} Delete it by hand if you like.");
+            }
+        }
+        reporter.Progress(InstallStages.Publish, "Installation complete.", 99);
     }
 
     private void SeedSysconf(string installDirectory, string? source)
@@ -181,7 +254,7 @@ internal sealed class InstallerEngine
     private static readonly string[] WorkspaceCacheDirectories = ["generated", "build", "native-build", "Assets"];
 
     private async Task PublishToolkitAndBuildAsync(Installation existing, string staging, string stagedWorkspace,
-        PayloadManifest manifest, GameRelease release, InstallState? previousState, bool publishGameAssets,
+        PayloadManifest manifest, GameRelease release, InstallState? previousState, string? stagedGameAssets,
         bool createShortcuts, CancellationToken cancellationToken)
     {
         var installDirectory = existing.Root;
@@ -203,7 +276,10 @@ internal sealed class InstallerEngine
         var entries = new List<InstallTransactionEntry>();
         AddComponent(entries, staging, installDirectory, InstalledLayout.ToolkitDirectoryName);
         AddComponent(entries, staging, installDirectory, InstalledLayout.WorkspaceDirectoryName);
-        if (publishGameAssets) AddComponent(entries, staging, installDirectory, InstalledLayout.GameAssetsDirectoryName);
+        // The disc goes straight to game\assets. The game itself is published by the build below, which carries
+        // these assets into the new game directory.
+        if (stagedGameAssets is not null)
+            entries.Add(InstallTransactionEntry.Directory(stagedGameAssets, InstalledLayout.GameAssets(installDirectory)));
 
         Publish(staging, installDirectory, entries, cancellationToken, progressPercent: 8, completionPercent: 10,
             createShortcuts: createShortcuts);
@@ -267,8 +343,7 @@ internal sealed class InstallerEngine
         using var transaction = InstallTransaction.Begin(installDirectory, _reporter, entries.ToArray());
         transaction.Publish();
         transaction.RecordRuntimeConfigurationMutation(configSnapshot);
-        RuntimeConfiguration.SetDvdRoot(configPath,
-            Path.Combine(installDirectory, InstalledLayout.GameAssetsDirectoryName, "DATA"));
+        RuntimeConfiguration.SetDvdRoot(configPath, InstalledLayout.GameData(installDirectory));
         transaction.Commit();
 
         try
@@ -311,10 +386,15 @@ internal sealed class InstallerEngine
         JsonState.Write(Path.Combine(staging, InstalledLayout.InstallStateFileName), state, StateJsonContext.Default);
     }
 
+    /// <summary>
+    /// The state every publication writes. <paramref name="buildFilesRemoved"/> stays false while a build needs the
+    /// toolkit; <see cref="RemoveBuildFiles"/> sets it once the game is current.
+    /// </summary>
     private static InstallState BuildInstallState(InstallState? previousState, string installDirectory,
-        PayloadManifest manifest, GameRelease release) =>
+        PayloadManifest manifest, GameRelease release, bool buildFilesRemoved = false) =>
         new()
         {
+            BuildFilesRemoved = buildFilesRemoved,
             SchemaVersion = 1,
             SetupVersion = ProductInfo.Version,
             ProductVersion = manifest.ProductVersion,
@@ -344,7 +424,7 @@ internal sealed class InstallerEngine
         var sourceAssets = Path.Combine(InstalledLayout.Workspace(staging), "runtime", "assets");
         RuntimeAssetPublication.AddEntries(entries, sourceAssets,
             Path.Combine(staging, "runtime-asset-publication"),
-            [(InstalledLayout.GameDirectoryName, Path.Combine(installDirectory, InstalledLayout.GameDirectoryName))],
+            [(InstalledLayout.GameDirectoryName, InstalledLayout.Game(installDirectory))],
             expectedFingerprint, "publication", _reporter.Diagnostic, cancellationToken);
 
         entries.Add(InstallTransactionEntry.Directory(sourceAssets,
@@ -375,9 +455,9 @@ internal sealed class InstallerEngine
     {
         _reporter.Progress(InstallStages.ExtractDisc,
             "Extracting the game disc. This is the longest preparation step...", 6);
-        // Extracted straight into a "DATA" subfolder so the on-disk layout matches what Installation.GameDataDirectory
-        // and the runtime's dvd_root expect - nodtool extracts sys/ and files/ directly into the directory it is
-        // given.
+        // Extracted straight into a "DATA" subfolder so the published game\assets matches what
+        // Installation.GameDataDirectory and the runtime's dvd_root expect - nodtool extracts sys/ and files/
+        // directly into the directory it is given.
         var dataRoot = Path.Combine(destination, "DATA");
         var extraction = await ProcessRunner.RunAsync(nodTool,
             ["extract", Path.GetFullPath(gamePath), dataRoot, "-q"],

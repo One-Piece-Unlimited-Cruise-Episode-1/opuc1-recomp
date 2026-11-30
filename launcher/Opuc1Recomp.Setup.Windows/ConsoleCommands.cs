@@ -15,7 +15,8 @@ internal static class ConsoleCommands
         Console.Out.WriteLine();
         Console.Out.WriteLine("Commands:");
         Console.Out.WriteLine("  (no options)                        guided install, update or launch");
-        Console.Out.WriteLine("  --silent --game <image> [--install-dir <dir>] [--sysconf <file>] [--portable] [--progress-json]");
+        Console.Out.WriteLine("  --silent --game <image> [--install-dir <dir>] [--sysconf <file>] [--portable]");
+        Console.Out.WriteLine("           [--keep-build-files | --remove-build-files] [--progress-json]");
         Console.Out.WriteLine("  --verify-inputs --game <image> [--progress-json]");
         Console.Out.WriteLine("  --check-products [--install-dir <dir>] [--progress-json]");
         Console.Out.WriteLine("  --repair-products --install-dir <dir> [--sysconf <file>] [--progress-json]");
@@ -26,6 +27,8 @@ internal static class ConsoleCommands
         Console.Out.WriteLine($"Default install folder: {ProductInfo.DefaultInstallDirectory}");
         Console.Out.WriteLine("--sysconf: optional Wii system settings (NAND /shared2/sys/SYSCONF) copied into the game's NAND.");
         Console.Out.WriteLine("Without it setup uses the one in your Dolphin user folder if there is one; the game also starts without.");
+        Console.Out.WriteLine("--keep-build-files: keep the translated source and build tools (Toolkit, BuildWorkspace) after the");
+        Console.Out.WriteLine("game is compiled. By default they are removed and only game\\ (with game\\assets\\) stays installed.");
         return 0;
     }
 
@@ -155,7 +158,8 @@ internal static class ConsoleCommands
                 GamePath = command.GamePath!,
                 InstallDirectory = installDirectory,
                 SysconfPath = command.SysconfPath,
-                Portable = command.Portable
+                Portable = command.Portable,
+                KeepBuildFiles = command.KeepBuildFiles ?? false
             }, cancellationToken);
             ndjson?.Success(installDirectory);
             return 0;
