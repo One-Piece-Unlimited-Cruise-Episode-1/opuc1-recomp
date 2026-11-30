@@ -29,7 +29,7 @@ workspace=$(cd "$script_dir/.." && pwd)
 
 llvm_version=22.1.8
 # The release of this repository that carries the slim LLVM archives (toolchain.yml).
-slim_llvm_release=toolchain-llvm-22.1.8-r3
+slim_llvm_release=toolchain-llvm-22.1.8-r4
 cmake_version=4.3.3
 ninja_version=1.13.2
 destination="$script_dir/artifacts/portable-tools"

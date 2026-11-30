@@ -63,9 +63,11 @@ jobs:
             --profile-dir "$RUNNER_TEMP/profiles" --arch x86_64 --profdata llvm-profdata \
             --output dist/slim-llvm-linux.profdata
 
+      # archive: false uploads the file as-is and names the artifact after it (slim-llvm-linux.profdata);
+      # the name: below is not used then.
       - uses: actions/upload-artifact@v7
         with:
-          name: slim-llvm-profile-linux
+          name: slim-llvm-linux.profdata
           path: dist/slim-llvm-linux.profdata
           if-no-files-found: error
           archive: false
@@ -99,7 +101,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: slim-llvm-profile-linux
+          name: slim-llvm-linux.profdata
           path: profile
 
       - name: Build
@@ -110,7 +112,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: slim-llvm-linux-${{ matrix.arch }}
+          name: slim-llvm-22.1.8-linux-${{ matrix.arch }}.tar.xz
           path: dist/slim-llvm-22.1.8-linux-${{ matrix.arch }}.tar.xz
           if-no-files-found: error
           archive: false
@@ -125,7 +127,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: slim-llvm-linux-*
+          pattern: slim-llvm-22.1.8-linux-*
           path: dist
           merge-multiple: true
 
