@@ -338,10 +338,31 @@ if [[ -z "$appimagetool" ]]; then
     if [[ ! -x "$appimagetool" ]]; then
         echo "Downloading appimagetool ($appimagetool_arch)..."
         mkdir -p "$(dirname "$appimagetool")"
-        curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$appimagetool_arch.AppImage" \
-            -o "$appimagetool"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-$appimagetool_arch.AppImage" \
+            -o "$appimagetool.part"
+        mv "$appimagetool.part" "$appimagetool"
         chmod +x "$appimagetool"
     fi
+fi
+
+# appimagetool would download the type2 runtime itself, once and without retrying; a single failed
+# GitHub download (seen as "server returned status code 618" on the 0.9.10 aarch64 release job)
+# then fails the release. Fetch it here with retries and hand it over with --runtime-file.
+echo "Resolving the AppImage runtime..."
+runtime_file="$workspace/launcher/artifacts/appimage-runtime-$appimagetool_arch"
+if [[ ! -s "$runtime_file" ]]; then
+    echo "Downloading the AppImage runtime ($appimagetool_arch)..."
+    mkdir -p "$(dirname "$runtime_file")"
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+        "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$appimagetool_arch" \
+        -o "$runtime_file.part"
+    if [[ "$(head -c 4 "$runtime_file.part" | od -An -tx1 | tr -d ' \n')" != 7f454c46 ]]; then
+        rm -f "$runtime_file.part"
+        echo "The downloaded AppImage runtime ($appimagetool_arch) is not an ELF file." >&2
+        exit 1
+    fi
+    mv "$runtime_file.part" "$runtime_file"
 fi
 
 mkdir -p "$output_dir"
@@ -351,7 +372,7 @@ echo "Packaging..."
 output_name="opuc1-recomp-setup-$appimagetool_arch.AppImage"
 # The squashfs now holds the setup binary, AppRun and the already-compressed payload. zstd stays the
 # codec (the embedded type2 runtime is built for it); level 22 only makes packing slower.
-ARCH="$appimagetool_arch" "$appimagetool" --comp zstd \
+ARCH="$appimagetool_arch" "$appimagetool" --comp zstd --runtime-file "$runtime_file" \
     --mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 \
     "$appdir" "$output_dir/$output_name"
 echo "Built: $output_dir/$output_name"
