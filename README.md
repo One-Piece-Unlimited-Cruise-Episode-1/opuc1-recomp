@@ -1,4 +1,4 @@
-<img width="1651" height="430" alt="One Piece: Unlimited Recompilation Episode 1" src="docs/banner.png" />
+<img width="1651" height="430" alt="One Piece: Unlimited Recompilation 1 — The Treasure Beneath the Code" src="docs/banner.png" />
 
 # One Piece: Unlimited Recompilation Episode 1
 
