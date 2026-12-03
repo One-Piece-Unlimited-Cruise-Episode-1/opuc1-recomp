@@ -85,6 +85,22 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
 
 ## Known facts and decisions
 
+- Cheats > General > No Knockdown (2026-12-03, `dev_pages.cpp`, ported to the UC2 recomp too): an attack that would
+  knock the leader down staggers them instead, so the get-up no longer re-rolls the Break Rush list. `PlayObjParam::ApplyHitWork`
+  8012e0e0 is wrapped (leader only, non-lethal hit with a knockdown kind 3-10, 13, 15, 20, 21: knockback v = (0, 0, -4),
+  flag 0x8000000 cleared, as the game treats a heavy defender) and `PlayObjDamage::EnterFromHitWork` 801273d4 rewrites
+  the kind inside that call or the pre-reaction re-entry: 1 on the ground, 0x0B (no reaction) in the air (also kinds
+  1, 2, 22 in the air). Lethal hits, `CharaForceDown` 800a81f4, the grab release and the KO fallback keep their reaction.
+  Vault: entities/break-rush ("Which hits re-roll the list"). `OPUC_TRACE_KNOCKDOWN=1` logs hits, rewrites,
+  damage-state changes and leader `RollSequence` 8002e984 calls; `OPUC_TEST_KNOCKDOWN=<frames>[,<period>]` queues a
+  launch hit (kind 4, v (0, 15, -5), no damage) in the leader's hit work; `OPUC_TEST_INFINITE=noknockdown` switches it
+  on. Wrapping translated functions needed `build.ps1 -Stage translate`. Checked on the Sunny deck
+  (`build/logs/kd_off_run.log`, `kd_on_run.log`): off, 14 of 14 launches knocked down (3 -> ... -> 0xC -> 0xB, re-roll
+  each); on with jumps, 46 launches gave 40 staggers and 6 airborne no-reactions, no get-up, no re-roll. Menu
+  (`build/logs/kd_menu_run.log`, `run_121.png`): Sunny deck, Esc -> camp hub, UP (wraps to Pause Menu), A, UP UP (Cheats),
+  A, A (General, 5 rows), DOWN x3, A: 7 launches before knocked down, the 8 after staggered, no re-roll; the save pair
+  was unchanged (MD5 before / after).
+
 - All four library batches (OS/VI/SC, AI/DSP/AX, DVD/NAND/IPC, GX) are merged: 402 MKWii addresses map to OPUC,
   64 TODO addresses remain (`rebind_report.md`), `check-bindings.mjs` passes on 292 bindings. The batches found
   Dolphin-signature collisions (AIRegisterDMACallback on four addresses, NANDRead/NANDWrite swapped); manual names

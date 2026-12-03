@@ -3,7 +3,9 @@
 //   Cheats > General  Infinite HP / Infinite SP (any lowering of the leader's HP / SP, current or max, refused where
 //                     the game writes it: PlayStatus::ApplyValue 804d8bb8 and the HP SetMax store), Always Breakrush
 //                     (the leader's CharaBreakRush window held open, CharaBreakRush::Update 8002f30c), Freeze Enemies
-//                     (EnemyManager +0xE, what the script EnemyStop(true) writes).
+//                     (EnemyManager +0xE, what the script EnemyStop(true) writes), No Knockdown (an attack that would
+//                     knock the leader down staggers them instead: PlayObjParam::ApplyHitWork 8012e0e0 and
+//                     PlayObjDamage::EnterFromHitWork 801273d4).
 //   Cheats > Fishing  Max Line, Infinite Line Strength (fishing_pc.cpp, the CharaFishing::Update wrapper).
 //   Cheats > Items    the Items page (dev_menu.cpp).
 //   Debug > AI        the Enemy AI view (ai_view.cpp).
@@ -17,6 +19,7 @@
 #include "memory.h"
 #include "runtime_log.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 
@@ -55,7 +58,7 @@ Row Open(std::u16string label, std::u16string desc, std::u16string help,
     return r;
 }
 
-bool g_freeze = false, g_infiniteHp = false, g_infiniteSp = false, g_alwaysBreakRush = false;
+bool g_freeze = false, g_infiniteHp = false, g_infiniteSp = false, g_alwaysBreakRush = false, g_noKnockdown = false;
 
 // --- per frame: Freeze enemies ---------------------------------------------------------------------------------------
 // Leader: *(CharaManager (0x8068A18C) + 0x88). PlayObj PO = **(chara + 0x20); status slot PS = **(*(PO + 0x3C) + 0x34);
@@ -94,6 +97,8 @@ std::vector<Row> GeneralRows(const CpuContext&) {
                          [](const CpuContext&) { g_infiniteSp = !g_infiniteSp; }));
     rows.push_back(OnOff(u"Always Breakrush", u"Break Rush is always active.", g_alwaysBreakRush,
                          [](const CpuContext&) { g_alwaysBreakRush = !g_alwaysBreakRush; }));
+    rows.push_back(OnOff(u"No Knockdown", u"Attacks never knock you down.", g_noKnockdown,
+                         [](const CpuContext&) { g_noKnockdown = !g_noKnockdown; }));
     rows.push_back(OnOff(u"Freeze Enemies", u"Enemies stop where they are.", g_freeze,
                          [](const CpuContext&) { g_freeze = !g_freeze; if (!g_freeze) Tick(); }));
     return rows;
@@ -112,7 +117,7 @@ std::vector<Row> FishingRows(const CpuContext&) {
 
 std::vector<Row> CheatsRows(const CpuContext&) {
     std::vector<Row> rows;
-    rows.push_back(Open(u"General", u"HP, SP, Break Rush and enemies.", u"A: switch", GeneralRows));
+    rows.push_back(Open(u"General", u"HP, SP, Break Rush, knockdowns and enemies.", u"A: switch", GeneralRows));
     rows.push_back(Open(u"Fishing", u"Fishing line length and strength.", u"A: switch", FishingRows));
     Row items;
     items.label = u"Items";
@@ -167,15 +172,19 @@ void TestInit() {
         g_infiniteHp = std::strstr(e, "hp") != nullptr;
         g_infiniteSp = std::strstr(e, "sp") != nullptr;
         g_alwaysBreakRush = std::strstr(e, "breakrush") != nullptr;
+        g_noKnockdown = std::strstr(e, "noknockdown") != nullptr;
         OpucFishing::Dev().maxLine = std::strstr(e, "maxline") != nullptr;
         OpucFishing::Dev().infiniteLineStrength = std::strstr(e, "linestrength") != nullptr;
         RT_LOG(RT_TAG_HLE) << "[opuc] test: Infinite HP " << g_infiniteHp << ", Infinite SP " << g_infiniteSp
-                           << ", Always Breakrush " << g_alwaysBreakRush << ", Max Line " << OpucFishing::Dev().maxLine
+                           << ", Always Breakrush " << g_alwaysBreakRush << ", No Knockdown " << g_noKnockdown << ", Max Line " << OpucFishing::Dev().maxLine
                            << ", Infinite Line Strength " << OpucFishing::Dev().infiniteLineStrength << std::endl;
     }
 }
 
+void TestKnockdown(const CpuContext& c);
+
 void TestFieldFrame(const CpuContext& c) {
+    TestKnockdown(c);
     static int frames = -1;
     static const char* e = std::getenv("OPUC_TEST_STATUS_HIT");
     if (!e) return;
@@ -195,8 +204,11 @@ void TestFieldFrame(const CpuContext& c) {
     line("after");
 }
 
+void TraceKnockdownState();
+
 void Tick() {
     TestInit();
+    TraceKnockdownState();
     // Freeze enemies: EnemyManager +0xE as EnemyStop(true / false) writes it; held each frame while on, so a script's
     // EnemyStop(false) does not undo it.
     const uint32_t em = Memory::Read32(kEnemyManagerPtr);
@@ -340,6 +352,160 @@ extern "C" void OpucDev_BreakRushCheckBreakHit(CpuContext* ctx) {
                            << static_cast<int32_t>(Memory::Read32(self + 0x68)) << ")" << std::endl;
 }
 REGISTER_NATIVE_WRAPPER_AS(0x8002F164, OpucDev_BreakRushCheckBreakHit, "OpucDev_BreakRushCheckBreakHit");
+
+// No Knockdown. An attack reaches the leader as their PlayObjHitWork (*(*(chara + 0x34)) + 0x4C: +0 pending, +1 has
+// velocity, +4 flags, +8 HP damage, +0xE reaction kind, +0x14..+0x1C knockback v, +0x30 damage scale), filled by
+// BuildHitWorkFromAtkAttr 8012cf24 and applied once a tick by PlayObj::TickHitWork 801482f8 ->
+// PlayObjParam::ApplyHitWork(hw r3, chara r4) 8012e0e0: HP first, then the knockback velocity, then
+// PlayObjDamage::EnterFromHitWork(damage = chara +0x30 r3, hw r4) 801273d4, which picks the damage state from the kind.
+// Kinds 3..10, 13, 15, 20, 21 (and 1, 2, 22 while airborne: PhysBody +0xF9 == 0, body = *(*(chara + 0x14))) lead to
+// a launch / blow / land-down and the get-up state 0xB (UpdateGetUp 8012be50), whose first tick re-rolls the
+// Break Rush list (event 5 -> CharaBreakRush::RollSequence 8002e984). With the switch on, for the leader and a hit
+// that leaves HP above 0:
+//   - ApplyHitWork: a knockdown kind gets the knockback the game gives a heavy defender (PlayObj +0x40 & 0x800 in
+//     BuildHitWorkFromAtkAttr): v = (0, 0, -4), and flag 0x8000000 (lift into the air before the reaction) cleared.
+//   - EnterFromHitWork, only inside that ApplyHitWork or the pre-reaction re-entry (hw = damage +0x84): the kind becomes
+//     1 (stagger dm00) on the ground, or 0x0B (no reaction, the default case) in the air. ApplyHitWork's status loop
+//     can still turn the kind into 20 / 21 after the first wrap, so the kind is checked here.
+// A lethal hit, script CharaForceDown 800a81f4 (kind 8, direct call), the grab release and the KO fallback in
+// PlayObjDamage::Update are left as they are. OPUC_TRACE_KNOCKDOWN=1 logs the leader's hits, rewrites, damage-state
+// changes and Break Rush re-rolls; OPUC_TEST_KNOCKDOWN=<frames>[,<period>] queues a launch hit (kind 4, v (0, 15, -5),
+// no damage) on the leader that many field frames in, then every <period> frames (default 600).
+namespace {
+bool g_leaderApply = false;
+bool TraceKnockdown() {
+    static const bool on = std::getenv("OPUC_TRACE_KNOCKDOWN") != nullptr;
+    return on;
+}
+bool KnockdownKind(uint32_t kind, bool air) {
+    switch (kind) {
+        case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 13: case 15: case 20: case 21: return true;
+        case 1: case 2: case 22: return air;
+        default: return false;
+    }
+}
+bool Airborne(uint32_t chara) {
+    const uint32_t body = OpucDev::Deref(OpucDev::Deref(chara + 0x14));
+    return OpucDev::GuestPtr(body) && Memory::Read8(body + 0xF9) == 0;
+}
+uint32_t LeaderHitWork(uint32_t chara) {
+    const uint32_t param = OpucDev::Deref(OpucDev::Deref(chara + 0x34));
+    return OpucDev::GuestPtr(param) ? param + 0x4C : 0;
+}
+int32_t LeaderHp() {
+    const uint32_t hp = OpucDev::LeaderStatus(0);
+    return hp ? OpucDev::StatusValue(hp, 0) : 0;
+}
+}  // namespace
+
+namespace OpucDev {
+void TraceKnockdownState() {
+    if (!TraceKnockdown()) return;
+    static uint32_t last = 0xFFFFFFFF;
+    const uint32_t leader = Leader();
+    const uint32_t dmg = GuestPtr(leader) ? Deref(leader + 0x30) : 0;
+    if (!GuestPtr(dmg)) return;
+    const uint32_t state = Memory::Read32(dmg + 0x78);
+    if (state == last) return;
+    RT_LOG(RT_TAG_HLE) << "[opuc] knockdown: leader damage state " << static_cast<int32_t>(last) << " -> 0x" << std::hex
+                       << state << std::dec << " (HP " << LeaderHp() << ")" << std::endl;
+    last = state;
+}
+
+void TestKnockdown(const CpuContext&) {
+    static const char* e = std::getenv("OPUC_TEST_KNOCKDOWN");
+    if (!e) return;
+    static int first = -1, period = 600, frame = 0;
+    if (first < 0) {
+        first = std::atoi(e);
+        if (const char* comma = std::strchr(e, ',')) period = std::max(60, std::atoi(comma + 1));
+    }
+    ++frame;
+    if (frame < first || (frame - first) % period != 0) return;
+    const uint32_t leader = Leader();
+    const uint32_t hw = GuestPtr(leader) ? LeaderHitWork(leader) : 0;
+    if (!hw || Memory::Read8(hw)) return;
+    Memory::Write32(hw + 4, 0);
+    Memory::Write16(hw + 8, 0);
+    Memory::Write16(hw + 0xA, 0);
+    Memory::Write16(hw + 0xC, 0);
+    Memory::Write8(hw + 0xE, 4);
+    Memory::Write8(hw + 0x11, 0);
+    Memory::Write8(hw + 0x12, 0);
+    Memory::WriteFloat32(hw + 0x14, 0.0f);
+    Memory::WriteFloat32(hw + 0x18, 15.0f);
+    Memory::WriteFloat32(hw + 0x1C, -5.0f);
+    if (Memory::ReadFloat32(hw + 0x30) == 0.0f) Memory::WriteFloat32(hw + 0x30, 1.0f);
+    Memory::Write8(hw + 1, 1);
+    Memory::Write8(hw + 0, 1);
+    RT_LOG(RT_TAG_HLE) << "[opuc] test: queued a launch hit (kind 4) on the leader at field frame " << frame
+                       << ", No Knockdown " << g_noKnockdown << ", airborne " << Airborne(leader) << std::endl;
+}
+}  // namespace OpucDev
+
+extern "C" void OpucDev_ApplyHitWork(CpuContext* ctx) {
+    const uint32_t hw = ctx->gpr[3], chara = ctx->gpr[4];
+    const uint32_t leader = OpucDev::Leader();
+    if (!(OpucDev::g_noKnockdown || TraceKnockdown()) || !OpucDev::GuestPtr(leader) || chara != leader ||
+        !OpucDev::GuestPtr(hw) || !Memory::Read8(hw)) {
+        GuestFunctions::NextTranslation(0x8012E0E0)(ctx);
+        return;
+    }
+    const uint32_t kind = Memory::Read8(hw + 0xE);
+    const bool air = Airborne(leader);
+    const float damage = static_cast<float>(static_cast<int16_t>(Memory::Read16(hw + 8))) * Memory::ReadFloat32(hw + 0x30);
+    const bool lethal = !OpucDev::InfiniteHp() && static_cast<float>(LeaderHp()) <= damage;
+    if (TraceKnockdown())
+        RT_LOG(RT_TAG_HLE) << "[opuc] knockdown: leader hit kind " << kind << " damage " << damage << " HP " << LeaderHp()
+                           << " v (" << Memory::ReadFloat32(hw + 0x14) << ", " << Memory::ReadFloat32(hw + 0x18) << ", "
+                           << Memory::ReadFloat32(hw + 0x1C) << ") flags 0x" << std::hex << Memory::Read32(hw + 4)
+                           << std::dec << (air ? " airborne" : " grounded") << (lethal ? " lethal" : "") << std::endl;
+    if (OpucDev::g_noKnockdown) {
+        if (!lethal && KnockdownKind(kind, false)) {
+            Memory::WriteFloat32(hw + 0x14, 0.0f);
+            Memory::WriteFloat32(hw + 0x18, 0.0f);
+            Memory::WriteFloat32(hw + 0x1C, -4.0f);
+            Memory::Write32(hw + 4, Memory::Read32(hw + 4) & ~0x8000000u);
+        }
+        g_leaderApply = true;
+    }
+    GuestFunctions::NextTranslation(0x8012E0E0)(ctx);
+    g_leaderApply = false;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8012E0E0, OpucDev_ApplyHitWork, "OpucDev_ApplyHitWork");
+
+extern "C" void OpucDev_EnterFromHitWork(CpuContext* ctx) {
+    const uint32_t dmg = ctx->gpr[3], hw = ctx->gpr[4];
+    const uint32_t leader = OpucDev::Leader();
+    const bool mine = (OpucDev::g_noKnockdown || TraceKnockdown()) && OpucDev::GuestPtr(leader) &&
+                      dmg == OpucDev::Deref(leader + 0x30) && OpucDev::GuestPtr(hw);
+    if (mine && OpucDev::g_noKnockdown && (g_leaderApply || hw == dmg + 0x84)) {
+        const uint32_t kind = Memory::Read8(hw + 0xE);
+        const bool air = Airborne(leader);
+        if (LeaderHp() > 0 && KnockdownKind(kind, air)) {
+            const uint8_t to = air ? 0x0B : 1;
+            Memory::Write8(hw + 0xE, to);
+            RT_LOG(RT_TAG_HLE) << "[opuc] knockdown: No Knockdown: leader kind " << kind << " -> " << int(to)
+                               << (air ? " (airborne: no reaction)" : " (stagger)") << std::endl;
+        }
+    }
+    GuestFunctions::NextTranslation(0x801273D4)(ctx);
+    if (mine && TraceKnockdown())
+        RT_LOG(RT_TAG_HLE) << "[opuc] knockdown: EnterFromHitWork kind " << int(Memory::Read8(hw + 0xE)) << " -> state 0x"
+                           << std::hex << Memory::Read32(dmg + 0x78) << std::dec << " (returned " << ctx->gpr[3] << ")"
+                           << std::endl;
+}
+REGISTER_NATIVE_WRAPPER_AS(0x801273D4, OpucDev_EnterFromHitWork, "OpucDev_EnterFromHitWork");
+
+// OPUC_TRACE_KNOCKDOWN=1: CharaBreakRush::RollSequence(self r3) 8002e984 for the leader's object (CharaObj +0x1630).
+extern "C" void OpucDev_BreakRushRollSequence(CpuContext* ctx) {
+    const uint32_t self = ctx->gpr[3];
+    const uint32_t leader = OpucDev::Leader();
+    if (TraceKnockdown() && OpucDev::GuestPtr(leader) && self == leader + 0x1630)
+        RT_LOG(RT_TAG_HLE) << "[opuc] knockdown: leader Break Rush list re-rolled (RollSequence)" << std::endl;
+    GuestFunctions::NextTranslation(0x8002E984)(ctx);
+}
+REGISTER_NATIVE_WRAPPER_AS(0x8002E984, OpucDev_BreakRushRollSequence, "OpucDev_BreakRushRollSequence");
 
 // RandMT::NextU32 803b4a70: the Enemy AI view reads each roll (ai_view.cpp).
 extern "C" void OpucDev_RandNextU32(CpuContext* ctx) {
