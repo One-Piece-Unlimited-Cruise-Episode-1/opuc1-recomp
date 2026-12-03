@@ -7,7 +7,8 @@ resources=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 workspace_source="$resources/workspace"
 cmake_bin="$resources/tools/cmake/bin/cmake"
 app_name="One Piece Unlimited Recompilation Episode 1"
-# The runtime's own per-user directory (kApplicationDirectoryName): Config.toml, NAND and Logs live here.
+# The runtime's own per-user directory (kApplicationDirectoryName): Config.toml and Logs live here. The NAND is in
+# "$HOME/Library/Application Support/One Piece Unlimited Recompilation/NAND", shared by both episodes.
 support_root="$HOME/Library/Application Support/$app_name"
 workspace="$support_root/BuildWorkspace"
 products="$support_root/Products"

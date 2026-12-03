@@ -66,6 +66,16 @@ target_include_directories(opuc_runtime_config_tests PRIVATE
 target_compile_features(opuc_runtime_config_tests PRIVATE cxx_std_20)
 add_test(NAME opuc_runtime_config_tests COMMAND opuc_runtime_config_tests)
 
+add_executable(opuc_nand_legacy_migration_tests "${MKW_TEST_RUNTIME_DIR}/tests/nand_legacy_migration_tests.cpp")
+target_include_directories(opuc_nand_legacy_migration_tests PRIVATE
+    "${MKW_TEST_RUNTIME_DIR}/include"
+    "${MKW_TEST_RUNTIME_DIR}/third_party/toml11")
+target_compile_features(opuc_nand_legacy_migration_tests PRIVATE cxx_std_20)
+if(MKW_PLATFORM_MACOS)
+    target_link_libraries(opuc_nand_legacy_migration_tests PRIVATE opuc_platform)
+endif()
+add_test(NAME opuc_nand_legacy_migration_tests COMMAND opuc_nand_legacy_migration_tests)
+
 if(MKW_PLATFORM_MACOS)
     set(MKW_MEMORY_TEST_MAPPING_SOURCE "${MKW_TEST_RUNTIME_DIR}/src/guest_flat_memory_macos.cpp")
 else()

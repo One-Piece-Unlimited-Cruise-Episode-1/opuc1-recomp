@@ -26,14 +26,35 @@ public static class SysconfSeed
         RuntimeConfiguration.ConfigDirectory(RuntimeConfiguration.ResolveConfigPath(installDirectory));
 
     /// <summary>
-    /// The NAND root the runtime will open: Config.toml <c>[paths] nand_root</c> when set, otherwise the managed
-    /// <c>NAND</c> directory beside Config.toml (runtime/include/nand_path.h <c>ManagedNandRootPath</c>).
+    /// The NAND root the runtime will open: Config.toml <c>[paths] nand_root</c> when set, otherwise the managed NAND
+    /// (runtime/include/nand_path.h <c>ManagedNandRootPath</c>): the <c>NAND</c> directory in a portable root's
+    /// UserData, or the one every episode shares (<see cref="RuntimeConfiguration.SharedNandRoot"/>).
     /// </summary>
     public static string ResolveNandRoot(string? installDirectory)
     {
         var configPath = RuntimeConfiguration.ResolveConfigPath(installDirectory);
-        return RuntimeConfiguration.GetResolvedPath(configPath, "nand_root")
-               ?? Path.Combine(RuntimeConfiguration.ConfigDirectory(configPath), "NAND");
+        return RuntimeConfiguration.GetResolvedPath(configPath, "nand_root") ?? ManagedNandRoot(installDirectory);
+    }
+
+    private static bool IsPortable(string? installDirectory) =>
+        !string.IsNullOrWhiteSpace(installDirectory) && PortableRoot.TryFind(installDirectory) is not null;
+
+    private static string ManagedNandRoot(string? installDirectory) =>
+        IsPortable(installDirectory)
+            ? Path.Combine(UserDataDirectory(installDirectory), "NAND")
+            : RuntimeConfiguration.SharedNandRoot;
+
+    /// <summary>
+    /// The SYSCONF of the per-episode NAND the runtime has not moved into the shared one yet. It carries the user's
+    /// settings, so it is preferred over a Dolphin one when the shared NAND has none.
+    /// </summary>
+    private static string? LegacySysconf(string? installDirectory, string nandRoot)
+    {
+        if (IsPortable(installDirectory) ||
+            !nandRoot.Equals(RuntimeConfiguration.SharedNandRoot, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var legacy = Path.Combine(RuntimeConfiguration.LegacyNandRoot, NandRelativePath);
+        return IsValidSysconf(legacy) ? legacy : null;
     }
 
     /// <summary>Replaces the Dolphin folder search; for the self-tests only, so they never read the real folders.</summary>
@@ -111,6 +132,10 @@ public static class SysconfSeed
         {
             source = Path.GetFullPath(explicitSource);
             if (!IsValidSysconf(source)) throw new InvalidDataException(InvalidMessage(source));
+        }
+        else if (LegacySysconf(installDirectory, nandRoot) is { } legacy)
+        {
+            source = legacy;
         }
         else
         {

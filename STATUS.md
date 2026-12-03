@@ -496,7 +496,7 @@ combat, enemies, field objects, menus past the + banner, parity with Dolphin.
   That name appears only where the basis is credited: README.md (Credits), docs/reference-study.md, the UPSTREAM.txt
   files, translator/README.md, launcher/README.md (Credits), projects/mkwii-reference/README.md and THIRD-PARTY-NOTICES.md. Nothing else names it. The official name is **One Piece: Unlimited Recompilation Episode 1** (2026-11-22): window
   title, overlay startup / about screens, dialogs, log line, config header, CMake messages, READMEs. The user data folder
-  (non-portable mode) is `One Piece Unlimited Recompilation Episode 1` (no colon: not allowed in Windows paths). Technical
+  (non-portable mode) is `One Piece Unlimited Recompilation Episode 1` (no colon: not allowed in Windows paths). Its managed NAND is not in it: both episodes share `One Piece Unlimited Recompilation/NAND` beside it (2026-12-03, runtime_config.h kSharedDataDirectoryName), so Episode 2 finds the Episode 1 save; an older per-episode NAND is moved there at the first start and kept as `NAND.migrated`. Technical
   identifiers stay short: exe `opuc1-recomp.exe`, CMake target `opuc1_recomp`, internal id strings (`opuc1-recomp-*`,
   `OPUC1Recomp-DolphinDevice`, `opuc1-runtime-native-index`).
 - Icon: the exe / window icon is the game's save icon (TPL image 1 of `memcard/banner_ep1.en.tpl`, 48×48 RGB5A3), built

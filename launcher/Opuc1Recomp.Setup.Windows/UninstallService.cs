@@ -43,8 +43,12 @@ internal static class UninstallService
 
         var installation = new Installation(installDirectory);
         string? configPath = null;
-        TryCleanup("locate the runtime configuration", quiet,
-            () => configPath = RuntimeConfiguration.ResolveConfigPath(installDirectory));
+        string? nandRoot = null;
+        TryCleanup("locate the runtime configuration", quiet, () =>
+        {
+            configPath = RuntimeConfiguration.ResolveConfigPath(installDirectory);
+            nandRoot = SysconfSeed.ResolveNandRoot(installDirectory);
+        });
 
         if (configPath is not null)
         {
@@ -83,8 +87,9 @@ internal static class UninstallService
         }
 
         if (!quiet)
-            Console.Out.WriteLine(ProductNames.DisplayName + " was removed from this computer. Your saves and settings stay in " +
-                                  (configPath is null ? "the user data folder" : Path.GetDirectoryName(configPath)) + ".");
+            Console.Out.WriteLine(ProductNames.DisplayName + " was removed from this computer. Your settings stay in " +
+                                  (configPath is null ? "the user data folder" : Path.GetDirectoryName(configPath)) +
+                                  " and your saves in " + (nandRoot ?? "the NAND folder") + ".");
         return 0;
     }
 

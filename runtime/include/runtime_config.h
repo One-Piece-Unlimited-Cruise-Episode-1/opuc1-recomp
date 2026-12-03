@@ -115,6 +115,11 @@ inline std::filesystem::path PathFromUtf8(std::string_view text) {
 
 inline constexpr const char* kConfigFileName = "Config.toml";
 inline constexpr const char* kApplicationDirectoryName = "One Piece Unlimited Recompilation Episode 1";
+// The per-user folder every One Piece Unlimited Recompilation episode shares. Only the managed NAND lives
+// there (nand_path.h), so one game finds the other's save on the same NAND, as on a real Wii (the second
+// game reads /title/00010000/524f5550/data/share for its save takeover). Config.toml, Logs and Cache stay in
+// the per-episode kApplicationDirectoryName folder: Config.toml holds the episode's own [paths] dvd_root.
+inline constexpr const char* kSharedDataDirectoryName = "One Piece Unlimited Recompilation";
 
 // Portable layout. A directory holding kPortableMarkerFileName is a portable root; every piece of
 // runtime user state (Config.toml, NAND, Cache, Logs) lives in <root>/UserData instead of
@@ -234,30 +239,45 @@ inline const std::optional<std::filesystem::path>& PortableRootDirectory() {
     return root;
 }
 
-inline std::filesystem::path ApplicationDataDirectory() {
-    if (const auto& portableRoot = PortableRootDirectory()) {
-        return *portableRoot / kPortableUserDataDirectoryName;
-    }
+// <per-user data>/<directoryName>, ignoring the portable layout: %LOCALAPPDATA% on Windows,
+// ~/Library/Application Support on macOS, $XDG_DATA_HOME (default ~/.local/share) elsewhere.
+inline std::filesystem::path PerUserDataDirectory(const char* directoryName) {
 #ifdef _WIN32
     PWSTR rawPath = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &rawPath)) && rawPath) {
-        const std::filesystem::path directory = std::filesystem::path(rawPath) / kApplicationDirectoryName;
+        const std::filesystem::path directory = std::filesystem::path(rawPath) / directoryName;
         CoTaskMemFree(rawPath);
         return directory;
     }
 #elif defined(__APPLE__)
-    return RuntimePlatform::ApplicationDataDirectory(kApplicationDirectoryName);
+    return RuntimePlatform::ApplicationDataDirectory(directoryName);
 #else
     // XDG Base Directory spec equivalent of FOLDERID_LocalAppData: $XDG_DATA_HOME if set and
     // non-empty, otherwise its default of $HOME/.local/share.
     if (const char* xdgDataHome = std::getenv("XDG_DATA_HOME"); xdgDataHome && *xdgDataHome) {
-        return std::filesystem::path(xdgDataHome) / kApplicationDirectoryName;
+        return std::filesystem::path(xdgDataHome) / directoryName;
     }
     if (const char* home = std::getenv("HOME"); home && *home) {
-        return std::filesystem::path(home) / ".local" / "share" / kApplicationDirectoryName;
+        return std::filesystem::path(home) / ".local" / "share" / directoryName;
     }
 #endif
-    return std::filesystem::current_path() / kApplicationDirectoryName;
+    return std::filesystem::current_path() / directoryName;
+}
+
+inline std::filesystem::path ApplicationDataDirectory() {
+    if (const auto& portableRoot = PortableRootDirectory()) {
+        return *portableRoot / kPortableUserDataDirectoryName;
+    }
+    return PerUserDataDirectory(kApplicationDirectoryName);
+}
+
+// Where the managed NAND lives: the episodes' shared per-user folder, or the portable UserData
+// directory (a portable installation keeps all of its state beside itself).
+inline std::filesystem::path SharedDataDirectory() {
+    if (const auto& portableRoot = PortableRootDirectory()) {
+        return *portableRoot / kPortableUserDataDirectoryName;
+    }
+    return PerUserDataDirectory(kSharedDataDirectoryName);
 }
 
 inline std::filesystem::path ResolveConfigPath() {

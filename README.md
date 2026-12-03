@@ -27,7 +27,11 @@ There is no emulator in the loop, no interpreter, no JIT and no PowerPC code at 
 startup (OSInit, IOS, SYSCONF, DVD), the Wii Remote strap screen, the logos and the title menu at 60 FPS.
 
 **Saves to a host folder.** The NAND is a directory on disk. A new save (banner, system and user files) is created on
-first boot.
+first boot. An installed game keeps it in the NAND both One Piece: Unlimited Recompilation episodes share
+(`%LOCALAPPDATA%\One Piece Unlimited Recompilation\NAND`; `~/.local/share/...` on Linux, `~/Library/Application
+Support/...` on macOS), as both games would share one Wii: Episode 2 finds this save there to carry it over.
+Config.toml, logs and cache stay in the episode's own folder. A NAND of an older version (in the episode's folder) is
+moved into the shared one at the first start and kept as `NAND.migrated`.
 
 **Plays the opening.** A new game loads the first island, plays the opening movie (THP, with captions) and the opening
 event, then hands control of Luffy to you.

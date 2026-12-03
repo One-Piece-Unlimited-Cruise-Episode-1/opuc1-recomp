@@ -26,7 +26,9 @@ Running a newer downloaded setup updates the installation (the disc image is ask
 
 The game reads the Wii system settings (`SYSCONF`, NAND `/shared2/sys/SYSCONF`) during boot. It also starts without
 one, so this is optional: setup copies yours once into the NAND the runtime uses (from `--sysconf`, or found in a
-Dolphin user folder) and never overwrites it afterwards.
+Dolphin user folder) and never overwrites it afterwards. That NAND is the one both episodes share
+(`%LOCALAPPDATA%\One Piece Unlimited Recompilation\NAND`), so Episode 2 finds the Episode 1 save; Config.toml stays
+in the episode's own folder.
 
 ## Command line (Windows)
 

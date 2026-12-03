@@ -187,8 +187,9 @@ internal static class Program
             Console.WriteLine("Nothing is installed.");
         }
         DesktopEntry.Remove();
-        // Saves (NAND), Config.toml and the build workspace stay: they belong to the user, not to one build.
-        Console.WriteLine($"Your saves and settings in {UserDataDirectory} were kept.");
+        // Saves (NAND), Config.toml and the build workspace stay: they belong to the user, not to one build. The NAND
+        // is the one every episode shares, so the other episode's saves are in it too.
+        Console.WriteLine($"Your settings in {UserDataDirectory} and your saves in {SysconfSeed.ResolveNandRoot(null)} were kept.");
     }
 
     private static int Launch()
@@ -346,7 +347,7 @@ internal static class Program
     private static string? NonEmpty(Dictionary<string, string?> flags, string name) =>
         flags.GetValueOrDefault(name) is { Length: > 0 } value ? value : null;
 
-    /// <summary>The runtime's per-user directory (Config.toml, NAND, Logs); this tool keeps its state there too.</summary>
+    /// <summary>The runtime's per-user directory (Config.toml, Logs; the NAND is the shared one, SysconfSeed.ResolveNandRoot); this tool keeps its state there too.</summary>
     public static string UserDataDirectory => SysconfSeed.UserDataDirectory(null);
 
     private static string StatePath => Path.Combine(UserDataDirectory, "install-state.json");

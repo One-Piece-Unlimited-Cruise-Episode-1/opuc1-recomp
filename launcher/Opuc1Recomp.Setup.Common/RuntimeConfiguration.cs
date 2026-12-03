@@ -30,6 +30,19 @@ public static class RuntimeConfiguration
         ProductNames.FileSystemName, ConfigFileName);
 
     /// <summary>
+    /// The managed NAND of an ordinary (non-portable) installation: shared by every episode, beside the per-episode
+    /// folder (the runtime's <c>RuntimeNandPath::ManagedNandRootPath</c>).
+    /// </summary>
+    public static string SharedNandRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ProductNames.SharedFileSystemName, "NAND");
+
+    /// <summary>The managed NAND before the episodes shared one; the runtime moves it into <see cref="SharedNandRoot"/>.</summary>
+    public static string LegacyNandRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        ProductNames.FileSystemName, "NAND");
+
+    /// <summary>
     /// The configuration file that governs <paramref name="installDirectory"/>. This mirrors
     /// <c>RuntimeConfigFile::ResolveConfigPath</c> in the runtime: portable roots win, everything
     /// else is per-user application data.
