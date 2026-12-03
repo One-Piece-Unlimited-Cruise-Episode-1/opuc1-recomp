@@ -113,6 +113,15 @@ std::string CurrentNandWorkingDir() {
 const std::filesystem::path& GetNandBasePath() {
     std::call_once(g_dolphinWiiBaseOnce, []() {
         g_dolphinWiiBase = RuntimeNandPath::DiscoverNandRootPath();
+        // IOS empties and recreates /tmp at every boot. The managed NAND is shared with the other episode, whose
+        // runtime does the same, and both games copy packs of the same names there (/tmp/luf1p.aar, ...): without
+        // the reset this game would boot with the other game's files in /tmp.
+        if (!g_dolphinWiiBase.empty()) {
+            std::error_code ec;
+            const std::filesystem::path tmp = g_dolphinWiiBase / "tmp";
+            std::filesystem::remove_all(tmp, ec);
+            std::filesystem::create_directories(tmp, ec);
+        }
     });
 
     return g_dolphinWiiBase;
